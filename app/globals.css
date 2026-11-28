@@ -1,0 +1,187 @@
+@import "tailwindcss";
+
+:root {
+  --background: #ffffff;
+  --foreground: #171717;
+  --andima-navy: #0b2548;
+  --andima-blue: #0c68d5;
+  --andima-blue-dark: #0753ad;
+  --andima-blue-soft: #eaf2fc;
+  --andima-border: #bcd4ee;
+  --andima-text-muted: #4d5f81;
+  --font-geist-sans: "Geist Variable", Arial, Helvetica, sans-serif;
+  --font-geist-mono: "Geist Mono Variable", "SFMono-Regular", Consolas, monospace;
+  --font-inter: "Inter Variable", Arial, Helvetica, sans-serif;
+  --font-poppins: "Poppins", Arial, Helvetica, sans-serif;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  min-width: 320px;
+  text-size-adjust: 100%;
+  -webkit-text-size-adjust: 100%;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-inter);
+  --font-mono: var(--font-geist-mono);
+}
+/*
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0a0a0a;
+    --foreground: #ededed;
+  }
+} */
+
+body {
+  min-width: 320px;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-inter);
+}
+
+img,
+svg,
+video,
+canvas {
+  max-width: 100%;
+}
+
+/* Element defaults live in the base layer so Tailwind classes (text-xs,
+   font-semibold, font-mono…) on buttons, inputs and selects still apply.
+   Unlayered, these rules overrode every size and weight class on controls. */
+@layer base {
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+}
+
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]) {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--andima-blue) 38%, transparent);
+  outline-offset: 2px;
+}
+
+.hrms-page {
+  min-height: 100dvh;
+  background: var(--andima-blue-soft);
+  color: #172033;
+}
+
+.hrms-surface {
+  border: 1px solid color-mix(in srgb, var(--andima-border) 75%, white);
+  border-radius: 1rem;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 8px 24px rgba(31, 77, 130, 0.08);
+}
+
+.hrms-field {
+  min-height: 2.75rem;
+  border: 1px solid var(--andima-border);
+  border-radius: 0.625rem;
+  background: #fff;
+  color: #172033;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.hrms-field:focus {
+  border-color: var(--andima-blue);
+  box-shadow: 0 0 0 3px rgb(12 104 213 / 14%);
+  outline: none;
+}
+
+@media (max-width: 640px) {
+  body {
+    overflow-x: hidden;
+  }
+}
+
+@layer base {
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6,
+  button,
+  [role="button"],
+  input[type="button"],
+  input[type="submit"] {
+    font-family: var(--font-poppins);
+  }
+}
+
+/* ===== Dari D1 (Manajemen Posisi & Kompetensi) ===== */
+
+/* SweetAlert2 modul D1: semua popup bersudut 16px; alert hapus bergaris merah. */
+.swal2-popup.d1-swal {
+  border-radius: 16px !important;
+  font-family: var(--font-poppins), Arial, Helvetica, sans-serif;
+}
+.swal2-popup.d1-swal-danger {
+  border: 2px solid #d64545 !important;
+}
+.swal2-popup.d1-swal-danger .swal2-title {
+  color: #d64545;
+}
+.d1-swal-title {
+  font-size: 1.15rem !important;
+  color: #121b2e;
+}
+.d1-swal-text {
+  font-size: 0.85rem !important;
+  color: #4d5f81 !important;
+}
+.d1-swal-actions {
+  gap: 0.5rem;
+}
+.d1-swal-btn {
+  border-radius: 10px;
+  padding: 0.6rem 1.1rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  transition: background-color 0.3s ease-in-out;
+}
+.d1-swal-btn-confirm {
+  background: #16834b;
+  color: #ffffff;
+}
+.d1-swal-btn-confirm:hover {
+  background: #006838;
+}
+.d1-swal-btn-danger {
+  background: #d64545;
+}
+.d1-swal-btn-danger:hover {
+  background: #b91c1c;
+}
+.d1-swal-btn-cancel {
+  background: #ffffff;
+  color: #1e3765;
+  border: 1px solid #becabd;
+}
+.d1-swal-btn-cancel:hover {
+  background: #f1f3ff;
+}
+.swal2-popup.d1-swal-toast {
+  border-radius: 16px !important;
+}
+.d1-swal-toast-title {
+  font-size: 0.85rem !important;
+  color: #121b2e;
+}

@@ -1,0 +1,142 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+
+# misc
+.DS_Store
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# environment variables and secrets
+.env
+.env*
+.env*.local
+*.env
+*.env.*
+!.env.example
+!.env.template
+
+# credentials, secret keys, API tokens, and certificates
+*.key
+*.pem
+*.crt
+*.cer
+*.cert
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.secret
+*.secrets
+*.token
+*.tokens
+secret.txt
+secrets/
+credentials*.json
+credential*.json
+service-account*.json
+service_account*.json
+client_secret*.json
+auth*.json
+id_rsa*
+id_ecdsa*
+id_ed25519*
+*.pub.key
+
+# AI tooling, agent configurations, skills, and plugins (Gemini, Antigravity, Claude, Cursor, etc.)
+.gemini/
+.antigravity/
+.agents/
+.claude/
+.claude.local/
+.cursor/
+.codex/
+.cline/
+.windsurf/
+AGENTS.md
+AGENTS.local.md
+CLAUDE.md
+CLAUDE.local.md
+GEMINI.md
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+
+# local operating system and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+Thumbs.db
+Desktop.ini
+
+# local build, cache, and temporary output
+.cache/
+.turbo/
+tmp/
+temp/
+*.tmp
+*.temp
+
+# local Supabase state and generated metadata
+/supabase/.branches/
+/supabase/.temp/
+
+# old Face API model download, not used by the Human biometric flow
+/public/face-api-models/
+
+# additional runtime logs
+*.log
+logs/
+
+# local databases and backups
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.bak
+
+# tooling state
+.eslintcache
+.history/
+.npm/
+.pnpm-store/
+
+# private migration notes and data (stay outside the repo)
+HANDOFF.md
+**/HANDOFF.md
+laporan_*.md
+**/laporan_*.md
+*-design.md
+*_plan.md
+/neon/
+/docs/superpowers/
+database/neon/*data*.sql
+neon.env
+.neon-storage/

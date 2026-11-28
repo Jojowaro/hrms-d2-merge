@@ -1,0 +1,147 @@
+import { createServerClient } from "@supabase/ssr";
+import { type NextRequest, NextResponse } from "next/server";
+import { NEON_API_BASE, NEON_AUTH_COOKIE, NEON_PUBLIC_KEY } from "@/lib/neon/config";
+import { neonServerFetch } from "@/lib/neon/server-fetch";
+import { isHr, isHrOnlyApi, isHrOnlyPage } from "@/lib/access-rules";
+
+// Rute internal yang wajib login (gabungan D1 + D2 + D3).
+// Rute publik D2 (/jobs, /registration-form) sengaja tidak dimasukkan.
+const protectedPathPrefixes = [
+  // D1 - Manajemen Posisi & Kompetensi
+  "/manajemen-posisi-dan-kompetensi",
+  // D2 - Recruitment Pipeline
+  "/kanban",
+  "/fit-proper",
+  "/squad-d2/src/app/kanban",
+  "/squad-d2/src/app/fit-proper",
+  // D3 - Employee Management
+  "/employees",
+  "/employee-profile",
+  "/biometric-enrollment",
+  "/face-biometric-attendance",
+  "/attendance",
+  "/attendance-productivity",
+  "/employee-report-ticket",
+  "/feedback-reward",
+  "/home",
+];
+
+function isProtectedPath(pathname: string) {
+  // "/" = landing page setelah login (dicek persis, bukan sebagai prefix).
+  if (pathname === "/") return true;
+  return protectedPathPrefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+}
+
+// extraRequestHeaders: header tambahan untuk render halaman (mis. nonce CSP D1 dari proxy.ts).
+export async function updateSession(request: NextRequest, extraRequestHeaders: Record<string, string> = {}) {
+  const forwardHeaders = () => {
+    const headers = new Headers(request.headers);
+    for (const [key, value] of Object.entries(extraRequestHeaders)) headers.set(key, value);
+    return headers;
+  };
+
+  let supabaseResponse = NextResponse.next({
+    request: {
+      headers: forwardHeaders(),
+    },
+  });
+
+  // Sesi login & query dijalankan langsung ke Neon (lib/neon), bukan ke Supabase.
+  const supabase = createServerClient(
+    NEON_API_BASE,
+    NEON_PUBLIC_KEY,
+    {
+      cookieOptions: { name: NEON_AUTH_COOKIE },
+      global: { fetch: neonServerFetch },
+      cookies: {
+        getAll() {
+          return request.cookies.getAll()
+        },
+        setAll(cookiesToSet) {
+          cookiesToSet.forEach(({ name, value, options }) => {
+            void options;
+            request.cookies.set(name, value);
+          })
+          supabaseResponse = NextResponse.next({
+            request: { headers: forwardHeaders() },
+          })
+          cookiesToSet.forEach(({ name, value, options }) =>
+            supabaseResponse.cookies.set(name, value, options)
+          )
+        },
+      },
+    },
+  );
+
+  // getUser validates the access token and refreshes the response cookies when
+  // needed. Do not use getSession here because it does not validate the token.
+  const { data: { user } } = await supabase.auth.getUser();
+  const { pathname } = request.nextUrl;
+
+  const redirectToLogin = (reason?: string) => {
+    const loginUrl = request.nextUrl.clone();
+    loginUrl.pathname = "/login";
+    loginUrl.search = reason ? `?reason=${reason}` : "";
+    const response = NextResponse.redirect(loginUrl);
+
+    // Keep cookies refreshed or cleared by the SSR Supabase adapter when the
+    // redirect response replaces the in-progress response.
+    supabaseResponse.cookies.getAll().forEach((cookie) => response.cookies.set(cookie));
+    return response;
+  };
+
+  if (isProtectedPath(pathname) && !user) {
+    return redirectToLogin();
+  }
+
+  if (isProtectedPath(pathname) && user) {
+    const { data, error } = await supabase.rpc("d3_get_idle_session_status");
+    const idleSession = Array.isArray(data) ? data[0] as { status?: string } | undefined : undefined;
+
+    // Do not evict a valid user during a transient API failure. A concrete
+    // non-ACTIVE status is enforced server-side on every protected route.
+    if (!error && idleSession?.status && idleSession.status !== "ACTIVE") {
+      await supabase.auth.signOut({ scope: "local" });
+      const reason = idleSession.status === "LOCATION_UNMAPPED"
+        ? "location"
+        : idleSession.status === "PROFILE_UNAVAILABLE"
+          ? "profile"
+          : "idle";
+      return redirectToLogin(reason);
+    }
+  }
+
+  // Aturan role (lib/access-rules.ts): D1, D2, dan Presensi & Produktivitas D3 hanya untuk HR.
+  const hrOnlyApi = isHrOnlyApi(pathname);
+  const hrOnlyPage = isHrOnlyPage(pathname);
+  if (hrOnlyApi || hrOnlyPage) {
+    if (!user) {
+      if (hrOnlyApi) return NextResponse.json({ success: false, message: "Login diperlukan." }, { status: 401 });
+      return redirectToLogin();
+    }
+    const { data: account } = await supabase
+      .from("b2_register")
+      .select("app_role")
+      .eq("auth_user_id", user.id)
+      .eq("is_active", true)
+      .maybeSingle();
+    if (!isHr(account?.app_role as string | undefined)) {
+      if (hrOnlyApi) return NextResponse.json({ success: false, message: "Fitur ini hanya untuk HR." }, { status: 403 });
+      const landingUrl = request.nextUrl.clone();
+      landingUrl.pathname = "/";
+      landingUrl.search = "?akses=ditolak";
+      const response = NextResponse.redirect(landingUrl);
+      supabaseResponse.cookies.getAll().forEach((cookie) => response.cookies.set(cookie));
+      return response;
+    }
+  }
+
+  if (user && (pathname === "/login" || pathname === "/register")) {
+    const appUrl = request.nextUrl.clone();
+    appUrl.pathname = "/"; // sudah login -> landing page
+    appUrl.search = "";
+    return NextResponse.redirect(appUrl);
+  }
+
+  return supabaseResponse;
+}
