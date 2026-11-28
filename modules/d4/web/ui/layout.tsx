@@ -6,12 +6,20 @@ import type { ReactNode } from "react";
 import { useD4 } from "../data/D4DataProvider";
 import { useLanguage } from "../i18n/LanguageProvider";
 import { Avatar, Button, cx, StatusBadge } from "./primitives";
+import { pageTitleClass } from "@/components/ui/styles";
 
 /* ---------- Page header ---------- */
 
+// Web gabungan: gaya judul halaman sama dengan D3 (components/ui/styles.ts → pageTitleClass): label modul kecil biru,
+// judul tebal biasa (tidak huruf kapital semua), subjudul abu-abu.
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle: string; actions?: ReactNode }) {
+  const { t } = useLanguage();
   return <header className="flex flex-wrap items-end justify-between gap-4">
-    <div className="min-w-0"><h1 data-testid="page-title" className="font-display font-semibold text-[28px] leading-9 tracking-[0.01em] text-ink uppercase">{title}</h1><p className="mt-1 max-w-3xl text-sm text-ink-2">{subtitle}</p></div>
+    <div className="min-w-0">
+      <p className={pageTitleClass.eyebrow}>{t("Performance & Training")}</p>
+      <h1 data-testid="page-title" className={`mt-1 ${pageTitleClass.title}`}>{title}</h1>
+      <p className={`max-w-3xl ${pageTitleClass.subtitle}`}>{subtitle}</p>
+    </div>
     {actions && <div className="flex flex-wrap gap-3">{actions}</div>}
   </header>;
 }

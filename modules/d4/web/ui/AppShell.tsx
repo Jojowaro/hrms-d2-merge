@@ -99,8 +99,8 @@ function NotificationBell() {
   });
   return <div ref={wrapper} className="relative">
     <button type="button" data-testid="btn-notifications" aria-label={items.length ? t("Notifications ({count})", { count: items.length }) : t("Notifications")} aria-expanded={shown}
-      onClick={() => shown ? close() : setOpen(true)} className="relative rounded-lg p-2 text-ink-2 hover:bg-muted">
-      <Bell aria-hidden="true" className="size-5" />
+      onClick={() => shown ? close() : setOpen(true)} className="relative cursor-pointer rounded-lg p-1.5 text-[#334155] transition-colors hover:bg-slate-100">
+      <Bell aria-hidden="true" className="size-[18px]" strokeWidth={1.9} />
       {items.length > 0 && <span data-testid="notification-badge" className="absolute right-1 top-1 flex size-4 items-center justify-center rounded-full bg-danger text-[10px] font-semibold text-white">{items.length}</span>}
     </button>
     {/* On a phone the bell is not at the right edge, so a panel anchored to it would run off the left side: pin it to the viewport. */}
@@ -136,7 +136,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     return () => observer.disconnect();
   }, [snapshot, section]);
 
-  return <div className="min-h-screen bg-app font-sans text-ink">
+  // Latar & jarak tepi mengikuti halaman D3 (HrmsShell), supaya pindah modul tidak terasa berganti aplikasi.
+  return <div className="min-h-screen font-sans text-ink">
     <AppNavbar
       breadcrumbs={["HRMS", t("Performance & Training"), section]}
       accountHref="/profile"
@@ -147,6 +148,6 @@ export function AppShell({ children }: { children: ReactNode }) {
         <NotificationBell key="bell" />,
       ]}
     />
-    <main id="main" className="mx-auto w-full max-w-[1600px] space-y-6 px-4 py-8 sm:px-8">{children}</main>
+    <main id="main" className="mx-auto w-full max-w-[1600px] space-y-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">{children}</main>
   </div>;
 }
