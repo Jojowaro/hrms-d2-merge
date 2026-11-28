@@ -30,7 +30,7 @@ export default async function RootLayout({
         {/* D3 = bahasa utama (cookie). D2 punya provider bahasa sendiri untuk halaman rekrutmen.
             D1 memasang provider bahasanya di app/manajemen-posisi-dan-kompetensi/layout.tsx. */}
         <LanguageProvider initialLanguage={language}>
-          <D2LanguageProvider>
+          <D2LanguageProvider initialLanguage={language}>
             <AppShell>{children}</AppShell>
           </D2LanguageProvider>
         </LanguageProvider>

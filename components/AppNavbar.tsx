@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, type ReactNode } from "react";
+import Link from "next/link";
 import { Menu } from "lucide-react";
 import HeaderAccount from "@/components/HeaderAccount";
 import { useSidebar } from "@/components/SidebarContext";
@@ -9,7 +10,15 @@ import { useSidebar } from "@/components/SidebarContext";
 // (components/dashboard/DashboardHeader.tsx): hamburger biru, "ANDIMA HRMS", breadcrumb,
 // lalu di kanan kontrol milik masing-masing squad (toggle bahasa, lonceng) dan profil, dipisah garis tipis.
 // Tinggi 58px dipertahankan karena halaman D3 (mis. presensi wajah) menghitung sisa layar dari angka ini.
-export default function AppNavbar({ breadcrumbs, actions = [] }: { breadcrumbs: ReactNode[]; actions?: ReactNode[] }) {
+type AppNavbarProps = {
+  breadcrumbs: ReactNode[];
+  actions?: ReactNode[];
+  /** Bila diisi, chip akun menjadi tautan (mis. D4: ke halaman profil untuk ganti password). */
+  accountHref?: string;
+  accountLabel?: string;
+};
+
+export default function AppNavbar({ breadcrumbs, actions = [], accountHref, accountLabel }: AppNavbarProps) {
   const { toggleSidebar } = useSidebar();
   const current = breadcrumbs[breadcrumbs.length - 1];
 
@@ -56,7 +65,13 @@ export default function AppNavbar({ breadcrumbs, actions = [] }: { breadcrumbs: 
           </Fragment>
         ))}
         {actions.length > 0 && <div className="hidden h-5 w-px bg-slate-200 sm:block" aria-hidden="true" />}
-        <HeaderAccount />
+        {accountHref ? (
+          <Link href={accountHref} aria-label={accountLabel} title={accountLabel} className="-mx-1.5 rounded-lg px-1.5 py-1 transition-colors hover:bg-slate-100">
+            <HeaderAccount />
+          </Link>
+        ) : (
+          <HeaderAccount />
+        )}
       </div>
     </header>
   );

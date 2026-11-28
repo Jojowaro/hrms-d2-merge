@@ -16,7 +16,7 @@ export function getPool() {
         .replace(/sslmode=(require|prefer|verify-ca)/, "sslmode=verify-full")
         .replace(/[?&]$/, ""),
       ssl: { rejectUnauthorized: true },
-      max: 8,
+      max: 10,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 15_000,
     });

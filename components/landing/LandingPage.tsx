@@ -2,6 +2,8 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { ArrowRight, BarChart3, Briefcase, Building2, HeartHandshake, Lock, ShieldCheck, UserCheck, Wallet } from "lucide-react";
 import LandingLogoutButton from "@/components/landing/LandingLogoutButton";
+import type { AppLanguage } from "@/lib/language";
+import LanguageToggle from "@/components/i18n/LanguageToggle";
 
 // Landing page ANDIMA dari D1 (aslinya dari repo Andima-MID, branch feature/B2-login, app/landing-page).
 // Di web gabungan, halaman ini tampil SETELAH login: login -> landing (pilih modul) -> fitur.
@@ -14,7 +16,7 @@ type ModuleCard = {
   available?: boolean;
   code: string;
   title: string;
-  description: string;
+  description: { id: string; en: string };
   icon: ReactNode;
   bgLight: string;
   borderColor: string;
@@ -27,7 +29,7 @@ const MODULES: ModuleCard[] = [
     id: "mid",
     code: "MID",
     title: "Management Information Dashboard",
-    description: "Analisis performa bisnis menyeluruh, profit perusahaan, dan laporan eksekutif.",
+    description: { id: "Analisis performa bisnis menyeluruh, profit perusahaan, dan laporan eksekutif.", en: "Company-wide business performance, profit analysis, and executive reports." },
     icon: <BarChart3 className="h-7 w-7 text-[#3B6FF5]" />,
     bgLight: "#EFF6FF",
     borderColor: "#BFDBFE",
@@ -38,7 +40,7 @@ const MODULES: ModuleCard[] = [
     id: "commercial",
     code: "Commercial",
     title: "Commercial Department",
-    description: "Kelola data peluang penjualan, klien korporat, dan strategi sales perusahaan.",
+    description: { id: "Kelola data peluang penjualan, klien korporat, dan strategi sales perusahaan.", en: "Manage sales opportunities, corporate clients, and the company sales strategy." },
     icon: <Briefcase className="h-7 w-7 text-[#10B981]" />,
     bgLight: "#E6F9F0",
     borderColor: "#BDF2D5",
@@ -49,7 +51,7 @@ const MODULES: ModuleCard[] = [
     id: "customer_success",
     code: "Customer Success",
     title: "Customer Success Department",
-    description: "Kelola kepuasan pelanggan, retensi klien, dan penanganan layanan dukungan.",
+    description: { id: "Kelola kepuasan pelanggan, retensi klien, dan penanganan layanan dukungan.", en: "Manage customer satisfaction, client retention, and support services." },
     icon: <HeartHandshake className="h-7 w-7 text-[#0EA5E9]" />,
     bgLight: "#E0F2FE",
     borderColor: "#BAE6FD",
@@ -61,7 +63,7 @@ const MODULES: ModuleCard[] = [
     available: true,
     code: "Human Resources",
     title: "Human Capital & Management",
-    description: "Pengelolaan data karyawan, absensi, struktur divisi, dan penggajian.",
+    description: { id: "Pengelolaan data karyawan, absensi, struktur divisi, dan penggajian.", en: "Employee data, attendance, division structure, and payroll." },
     icon: <UserCheck className="h-7 w-7 text-[#EF4444]" />,
     bgLight: "#FEF2F2",
     borderColor: "#FCA5A5",
@@ -72,7 +74,7 @@ const MODULES: ModuleCard[] = [
     id: "it",
     code: "IT",
     title: "Information Security Management",
-    description: "Manajemen keamanan informasi, audit log aktivitas, dan keaktifan akun sistem.",
+    description: { id: "Manajemen keamanan informasi, audit log aktivitas, dan keaktifan akun sistem.", en: "Information security, activity audit logs, and system account status." },
     icon: <ShieldCheck className="h-7 w-7 text-[#A855F7]" />,
     bgLight: "#FAF5FF",
     borderColor: "#E9D5FF",
@@ -83,7 +85,7 @@ const MODULES: ModuleCard[] = [
     id: "finance",
     code: "Finance",
     title: "Finance, Accounting & Tax",
-    description: "Manajemen arus kas, laporan pajak perusahaan, billing, dan invoicing.",
+    description: { id: "Manajemen arus kas, laporan pajak perusahaan, billing, dan invoicing.", en: "Cash flow, corporate tax reports, billing, and invoicing." },
     icon: <Wallet className="h-7 w-7 text-[#F97316]" />,
     bgLight: "#FFF7ED",
     borderColor: "#FFEDD5",
@@ -99,9 +101,37 @@ type LandingPageProps = {
   roleLabel: string;
   /** true bila user non-HR baru saja diarahkan dari halaman khusus HR. */
   accessDenied?: boolean;
+  /** Bahasa bersama web gabungan (cookie), default English. */
+  language?: AppLanguage;
 };
 
-export default function LandingPage({ hrmsHref, userName, roleLabel, accessDenied = false }: LandingPageProps) {
+const COPY = {
+  en: {
+    badge: "Enterprise Landing Page",
+    welcome: "Welcome to",
+    hello: "Hello",
+    intro: "Choose a division module below to open your operational dashboard; module access follows your position and department.",
+    denied: "That page is only available to HR or Managers. You can still open Employee Management and Performance & Training from the Human Resources module.",
+    enter: "Open Module",
+    unavailable: "Not available yet",
+    enterAria: "Open module",
+    unavailableTitle: "This module is not available in the HRMS web app yet",
+  },
+  id: {
+    badge: "Enterprise Landing Page",
+    welcome: "Selamat Datang di",
+    hello: "Halo",
+    intro: "Pilih modul divisi di bawah ini untuk masuk ke dashboard operasional Anda; hak akses modul disesuaikan dengan posisi jabatan dan departemen Anda.",
+    denied: "Halaman tersebut hanya dapat diakses oleh HR atau Manager. Anda tetap dapat membuka fitur Manajemen Karyawan dan Performance & Training lewat modul Human Resources.",
+    enter: "Masuk Modul",
+    unavailable: "Belum tersedia",
+    enterAria: "Masuk modul",
+    unavailableTitle: "Modul ini belum tersedia di web HRMS",
+  },
+} as const;
+
+export default function LandingPage({ hrmsHref, userName, roleLabel, accessDenied = false, language = "en" }: LandingPageProps) {
+  const copy = COPY[language];
   return (
     <main className="relative flex min-h-screen w-full flex-col overflow-x-hidden bg-[#07111F] font-sans text-slate-100">
       {/* Latar foto pelabuhan dengan gradasi gelap */}
@@ -130,11 +160,13 @@ export default function LandingPage({ hrmsHref, userName, roleLabel, accessDenie
         </div>
 
         <div className="flex shrink-0 items-center gap-3">
+          {/* Toggle bahasa bersama (sama dengan navbar D1–D4). */}
+          <LanguageToggle />
           <div className="hidden text-right leading-tight sm:block">
             <p className="max-w-[200px] truncate text-sm font-semibold text-white">{userName}</p>
             <p className="text-xs text-slate-400">{roleLabel}</p>
           </div>
-          <LandingLogoutButton />
+          <LandingLogoutButton language={language} />
         </div>
       </header>
 
@@ -142,21 +174,20 @@ export default function LandingPage({ hrmsHref, userName, roleLabel, accessDenie
         <div className="w-full max-w-6xl">
           <div className="mb-10 text-center sm:text-left">
             <span className="mb-3 inline-flex items-center gap-2 rounded-full border border-blue-500/30 bg-blue-500/10 px-3.5 py-1 text-xs font-semibold text-blue-300 backdrop-blur-sm">
-              <Building2 className="h-3.5 w-3.5" /> Enterprise Landing Page
+              <Building2 className="h-3.5 w-3.5" /> {copy.badge}
             </span>
             <h2 className="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
-              Selamat Datang di <span className="text-blue-400">ANDIMA</span>
+              {copy.welcome} <span className="text-blue-400">ANDIMA</span>
             </h2>
             <p className="mx-auto mt-2 max-w-2xl text-sm font-medium text-slate-300 sm:mx-0">
-              Halo, <span className="font-semibold text-white">{userName}</span>. Pilih modul divisi di bawah ini untuk masuk ke
-              dashboard operasional Anda; hak akses modul disesuaikan dengan posisi jabatan dan departemen Anda.
+              {copy.hello}, <span className="font-semibold text-white">{userName}</span>. {copy.intro}
             </p>
           </div>
 
           {accessDenied && (
             <div role="alert" className="mb-6 flex items-start gap-3 rounded-xl border border-amber-400/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
               <Lock className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>Halaman tersebut hanya dapat diakses oleh HR. Anda tetap dapat membuka fitur Manajemen Karyawan lewat modul Human Resources.</span>
+              <span>{copy.denied}</span>
             </div>
           )}
 
@@ -178,11 +209,11 @@ export default function LandingPage({ hrmsHref, userName, roleLabel, accessDenie
                     </div>
 
                     <h3 className="text-lg font-bold text-slate-900 transition-colors group-hover:text-blue-600">{module.title}</h3>
-                    <p className="mt-2 text-xs font-medium leading-relaxed text-slate-600">{module.description}</p>
+                    <p className="mt-2 text-xs font-medium leading-relaxed text-slate-600">{module.description[language]}</p>
                   </div>
 
                   <div className="mt-6 flex items-center justify-between border-t border-slate-200/60 pt-4">
-                    <span className="text-xs font-bold text-slate-700">{module.available ? "Masuk Modul" : "Belum tersedia"}</span>
+                    <span className="text-xs font-bold text-slate-700">{module.available ? copy.enter : copy.unavailable}</span>
                     <div
                       style={{ backgroundColor: module.available ? module.accentColor : "#94A3B8" }}
                       className="flex h-8 w-8 items-center justify-center rounded-full text-white shadow-md transition-transform duration-300 group-hover:translate-x-1"
@@ -200,7 +231,7 @@ export default function LandingPage({ hrmsHref, userName, roleLabel, accessDenie
                 <Link
                   key={module.id}
                   href={hrmsHref}
-                  aria-label={`Masuk modul ${module.title}`}
+                  aria-label={`${copy.enterAria} ${module.title}`}
                   style={cardStyle}
                   className={`${cardClass} hover:-translate-y-1.5 hover:shadow-2xl`}
                 >
@@ -210,7 +241,7 @@ export default function LandingPage({ hrmsHref, userName, roleLabel, accessDenie
                 <div
                   key={module.id}
                   aria-disabled="true"
-                  title="Modul ini belum tersedia di web HRMS"
+                  title={copy.unavailableTitle}
                   style={cardStyle}
                   className={`${cardClass} cursor-not-allowed opacity-60`}
                 >

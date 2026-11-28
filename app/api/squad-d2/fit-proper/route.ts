@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { FitProperRequirement, RequirementStatus } from '@/app/squad-d2/src/types/candidate';
 import { getSupabaseUrl, getSupabaseKey, updateCandidateStatusAndLog } from '@/app/squad-d2/src/lib/supabaseServer';
+import { createClient } from '@/utils/supabase/server';
 
 export const dynamic = 'force-dynamic';
 
@@ -276,6 +277,22 @@ export async function POST(request: NextRequest) {
         { success: false, message: 'candidateId is required.' },
         { status: 400 }
       );
+    }
+
+    if (action === 'decision') {
+      // FR-D2-003: keputusan Fit & Proper khusus HR Manager. Web gabungan: Manager = b2_register.app_role MANAGER,
+      // dicek di server juga (sebelumnya hanya disembunyikan di tampilan).
+      const supabase = await createClient();
+      const { data: { user } } = await supabase.auth.getUser();
+      const { data: account } = user
+        ? await supabase.from('b2_register').select('app_role').eq('auth_user_id', user.id).eq('is_active', true).maybeSingle()
+        : { data: null };
+      if (account?.app_role !== 'MANAGER') {
+        return NextResponse.json(
+          { success: false, message: 'Keputusan Fit & Proper hanya dapat diambil oleh HR Manager.' },
+          { status: 403 }
+        );
+      }
     }
 
     const state = await getOrCreateCandidateState(candidateId);

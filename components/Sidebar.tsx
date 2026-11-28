@@ -23,10 +23,16 @@ type MenuItem = {
   activePrefixes?: string[];
   /** Hanya tampil untuk role ini (null = semua role). */
   roles?: AppRole[];
+  /** D4: hanya tampil untuk role D4 ini. */
+  d4Roles?: D4Role[];
 };
 
+/** Role D4 dari view d4_user_access (lib/neon/d4-rules.ts), ditentukan dari jabatan. */
+type D4Role = "HR" | "MANAGER" | "MANAGEMENT" | "EMPLOYEE";
+const D4_TEAM_ROLES: D4Role[] = ["HR", "MANAGER", "MANAGEMENT"];
+
 type MenuSection = {
-  key: "d1" | "d2" | "d3";
+  key: "d1" | "d2" | "d3" | "d4";
   /** Hanya tampil untuk role ini (tanpa = semua role). Aturan lengkap: lib/access-rules.ts. */
   roles?: AppRole[];
   code: string;
@@ -38,7 +44,7 @@ const MENU_SECTIONS: MenuSection[] = [
   {
     key: "d1",
     code: "D1",
-    roles: ["HR"],
+    roles: ["HR", "MANAGER"],
     label: { id: "Manajemen Posisi & Kompetensi", en: "Position & Competency" },
     items: [
       { label: { id: "Departemen", en: "Departments" }, href: "/manajemen-posisi-dan-kompetensi/departemen" },
@@ -52,7 +58,7 @@ const MENU_SECTIONS: MenuSection[] = [
   {
     key: "d2",
     code: "D2",
-    roles: ["HR"],
+    roles: ["HR", "MANAGER"],
     label: { id: "Recruitment Pipeline", en: "Recruitment Pipeline" },
     items: [
       {
@@ -75,9 +81,24 @@ const MENU_SECTIONS: MenuSection[] = [
       { label: { id: "Manajemen Profil Karyawan", en: "Employee Profile Management" }, href: "/employees", activePrefixes: ["/employee-profile"] },
       { label: { id: "Registrasi Biometrik", en: "Biometric Registration" }, href: "/biometric-enrollment" },
       { label: { id: "Riwayat & Koreksi Presensi", en: "Attendance History & Correction" }, href: "/attendance" },
-      { label: { id: "Presensi & Produktivitas", en: "Attendance & Productivity" }, href: "/attendance-productivity", roles: ["HR"] },
+      { label: { id: "Presensi & Produktivitas", en: "Attendance & Productivity" }, href: "/attendance-productivity", roles: ["HR", "MANAGER"] },
       { label: { id: "Feedback & Reward", en: "Feedback & Reward" }, href: "/feedback-reward" },
       { label: { id: "Laporan & Tiket Karyawan", en: "Employee Report & Ticket" }, href: "/employee-report-ticket" },
+    ],
+  },
+  {
+    // D4 mengikuti aturannya sendiri: Employee hanya melihat kinerja sendiri + Daily KPI; HR/Manager/Management melihat tim.
+    key: "d4",
+    code: "D4",
+    label: { id: "Kinerja & Training", en: "Performance & Training" },
+    items: [
+      { label: { id: "Kinerja Saya", en: "My Performance" }, href: "/dashboard", d4Roles: ["EMPLOYEE"] },
+      { label: { id: "People Dashboard", en: "People Dashboard" }, href: "/dashboard", d4Roles: D4_TEAM_ROLES },
+      { label: { id: "Performance Review", en: "Performance Review" }, href: "/performance", activePrefixes: ["/kpi"], d4Roles: D4_TEAM_ROLES },
+      { label: { id: "Daily KPI", en: "Daily KPI" }, href: "/daily-kpi" },
+      { label: { id: "Competency Gap", en: "Competency Gap" }, href: "/competency", d4Roles: D4_TEAM_ROLES },
+      { label: { id: "Development Requirement", en: "Development Requirement" }, href: "/development", d4Roles: D4_TEAM_ROLES },
+      { label: { id: "Training Tracking", en: "Training Tracking" }, href: "/training", d4Roles: D4_TEAM_ROLES },
     ],
   },
 ];
@@ -103,6 +124,8 @@ export default function Sidebar() {
   // null = ikuti rute aktif; true/false = pilihan pengguna.
   const [sectionOpen, setSectionOpen] = useState<Record<string, boolean | null>>({ d1: null, d2: null, d3: null });
   const [appRole, setAppRole] = useState<AppRole | null>(null);
+  // undefined = belum dimuat, null = akun tidak punya identitas D4.
+  const [d4Role, setD4Role] = useState<D4Role | null | undefined>(undefined);
   const [isSigningOut, setIsSigningOut] = useState(false);
 
   // Role hanya dipakai untuk menyembunyikan menu yang tidak boleh diakses (aturan D3).
@@ -121,6 +144,8 @@ export default function Sidebar() {
           .maybeSingle();
         const role = access?.app_role as AppRole | undefined;
         if (isMounted && role) setAppRole(role);
+        const { data: d4Access } = await supabase.from("d4_user_access").select("app_role").maybeSingle();
+        if (isMounted) setD4Role((d4Access?.app_role as D4Role | undefined) ?? null);
       } catch {
         // Menu tetap tampil walau role gagal dibaca.
       }
@@ -207,10 +232,16 @@ export default function Sidebar() {
 
             {hrmsOpen && (
               <div className="mt-2.5 space-y-2">
-                {MENU_SECTIONS.filter((section) => !section.roles || (appRole !== null && section.roles.includes(appRole))).map((section) => {
+                {MENU_SECTIONS.filter((section) =>
+                  (!section.roles || (appRole !== null && section.roles.includes(appRole))) &&
+                  (section.key !== "d4" || Boolean(d4Role)),
+                ).map((section) => {
                   const isSectionActive = activeSectionKey === section.key;
                   const isOpen = sectionOpen[section.key] ?? isSectionActive;
-                  const items = section.items.filter((item) => !item.roles || (appRole !== null && item.roles.includes(appRole)));
+                  const items = section.items.filter((item) =>
+                    (!item.roles || (appRole !== null && item.roles.includes(appRole))) &&
+                    (!item.d4Roles || (Boolean(d4Role) && item.d4Roles.includes(d4Role as D4Role))),
+                  );
 
                   return (
                     <div key={section.key}>
@@ -233,7 +264,7 @@ export default function Sidebar() {
                             const isActive = isItemActive(pathname, item);
                             return (
                               <Link
-                                key={item.href}
+                                key={`${item.href}-${item.label.en}`}
                                 href={item.href}
                                 aria-current={isActive ? "page" : undefined}
                                 className={`flex min-h-[36px] items-center rounded-[8px] px-3 py-1.5 text-[14px] leading-snug transition-colors ${

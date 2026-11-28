@@ -17,6 +17,15 @@ const APP_ROUTE_PREFIXES = [
   "/fit-proper",
   "/squad-d2/src/app/kanban",
   "/squad-d2/src/app/fit-proper",
+  // D4 - Performance & Training
+  "/dashboard",
+  "/performance",
+  "/kpi",
+  "/daily-kpi",
+  "/competency",
+  "/development",
+  "/training",
+  "/profile",
   // D3 - Employee Management
   "/employees",
   "/employee-profile",

@@ -1,25 +1,28 @@
 // Aturan akses per role untuk web gabungan (dipakai sidebar, proxy/middleware, dan API Neon).
 //
-//   D1 Manajemen Posisi & Kompetensi  -> hanya HR
-//   D2 Recruitment Pipeline           -> hanya HR (portal lowongan /jobs tetap publik)
-//   D3 Manajemen Karyawan             -> semua karyawan, KECUALI Presensi & Produktivitas (hanya HR)
+//   D1 Manajemen Posisi & Kompetensi  -> HR + Manager (hak di dalam: Manager ubah+hapus, HR ubah; lihat utils/d1AccessRules.ts)
+//   D2 Recruitment Pipeline           -> HR + Manager (Manager = HR Manager untuk keputusan Fit & Proper; portal /jobs publik)
+//   D3 Manajemen Karyawan             -> semua karyawan, KECUALI Presensi & Produktivitas (HR + Manager)
+//   D4 Performance & Training         -> semua karyawan; isi & hak tulis mengikuti aturan D4 sendiri
+//                                        (role D4: HR / Manager dari app_role, Management dari jabatan DIR-*, sisanya Employee; lihat lib/neon/d4-rules.ts)
 //
-// Role diambil dari b2_register.app_role. Selain "HR" (EMPLOYEE, MANAGER, STAFF, MANAGEMENT) dianggap non-HR.
+// Role D1–D3 diambil dari b2_register.app_role (HR, MANAGER, EMPLOYEE).
 
 export type AppRole = "EMPLOYEE" | "HR" | "MANAGER" | "STAFF" | "MANAGEMENT";
 
-export const HR_ROLE: AppRole = "HR";
+/** Role yang boleh membuka fitur "staf HR" (D1, D2, Presensi & Produktivitas). */
+export const STAFF_ROLES: AppRole[] = ["HR", "MANAGER"];
 
-export function isHr(role: string | null | undefined) {
-  return role === HR_ROLE;
+export function isHrOrManager(role: string | null | undefined) {
+  return role === "HR" || role === "MANAGER";
 }
 
 function matchesPrefix(pathname: string, prefixes: readonly string[]) {
   return prefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 }
 
-/** Halaman yang hanya boleh dibuka HR. */
-export const HR_ONLY_PAGE_PREFIXES = [
+/** Halaman yang hanya boleh dibuka HR atau Manager. */
+export const STAFF_ONLY_PAGE_PREFIXES = [
   // D1
   "/manajemen-posisi-dan-kompetensi",
   // D2 (URL pendek lewat rewrite + URL asli)
@@ -31,21 +34,21 @@ export const HR_ONLY_PAGE_PREFIXES = [
   "/attendance-productivity",
 ] as const;
 
-/** API yang hanya boleh dipanggil HR. */
-const HR_ONLY_API_PREFIXES = ["/api/d1", "/api/squad-d2"] as const;
+/** API yang hanya boleh dipanggil HR atau Manager. */
+const STAFF_ONLY_API_PREFIXES = ["/api/d1", "/api/squad-d2"] as const;
 
 /** Pengecualian: API publik portal lowongan D2 (dipakai pelamar tanpa login). */
 const PUBLIC_API_PREFIXES = ["/api/squad-d2/jobs", "/api/squad-d2/register"] as const;
 
-export function isHrOnlyPage(pathname: string) {
-  return matchesPrefix(pathname, HR_ONLY_PAGE_PREFIXES);
+export function isStaffOnlyPage(pathname: string) {
+  return matchesPrefix(pathname, STAFF_ONLY_PAGE_PREFIXES);
 }
 
-export function isHrOnlyApi(pathname: string) {
-  return matchesPrefix(pathname, HR_ONLY_API_PREFIXES) && !matchesPrefix(pathname, PUBLIC_API_PREFIXES);
+export function isStaffOnlyApi(pathname: string) {
+  return matchesPrefix(pathname, STAFF_ONLY_API_PREFIXES) && !matchesPrefix(pathname, PUBLIC_API_PREFIXES);
 }
 
-/** Tabel database milik D1/D2: lewat API Neon hanya boleh diakses HR (atau kode server dengan kunci server). */
-export function isHrOnlyTable(table: string) {
+/** Tabel database milik D1/D2: lewat API Neon hanya boleh diakses HR/Manager (atau kode server dengan kunci server). */
+export function isStaffOnlyTable(table: string) {
   return /^(d1|d2)_/.test(table);
 }

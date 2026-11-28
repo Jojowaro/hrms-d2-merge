@@ -2,7 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import { type NextRequest, NextResponse } from "next/server";
 import { NEON_API_BASE, NEON_AUTH_COOKIE, NEON_PUBLIC_KEY } from "@/lib/neon/config";
 import { neonServerFetch } from "@/lib/neon/server-fetch";
-import { isHr, isHrOnlyApi, isHrOnlyPage } from "@/lib/access-rules";
+import { isHrOrManager, isStaffOnlyApi, isStaffOnlyPage } from "@/lib/access-rules";
 
 // Rute internal yang wajib login (gabungan D1 + D2 + D3).
 // Rute publik D2 (/jobs, /registration-form) sengaja tidak dimasukkan.
@@ -14,6 +14,15 @@ const protectedPathPrefixes = [
   "/fit-proper",
   "/squad-d2/src/app/kanban",
   "/squad-d2/src/app/fit-proper",
+  // D4 - Performance & Training
+  "/dashboard",
+  "/performance",
+  "/kpi",
+  "/daily-kpi",
+  "/competency",
+  "/development",
+  "/training",
+  "/profile",
   // D3 - Employee Management
   "/employees",
   "/employee-profile",
@@ -111,12 +120,12 @@ export async function updateSession(request: NextRequest, extraRequestHeaders: R
     }
   }
 
-  // Aturan role (lib/access-rules.ts): D1, D2, dan Presensi & Produktivitas D3 hanya untuk HR.
-  const hrOnlyApi = isHrOnlyApi(pathname);
-  const hrOnlyPage = isHrOnlyPage(pathname);
-  if (hrOnlyApi || hrOnlyPage) {
+  // Aturan role (lib/access-rules.ts): D1, D2, dan Presensi & Produktivitas D3 hanya untuk HR & Manager.
+  const staffOnlyApi = isStaffOnlyApi(pathname);
+  const staffOnlyPage = isStaffOnlyPage(pathname);
+  if (staffOnlyApi || staffOnlyPage) {
     if (!user) {
-      if (hrOnlyApi) return NextResponse.json({ success: false, message: "Login diperlukan." }, { status: 401 });
+      if (staffOnlyApi) return NextResponse.json({ success: false, message: "Login diperlukan." }, { status: 401 });
       return redirectToLogin();
     }
     const { data: account } = await supabase
@@ -125,8 +134,8 @@ export async function updateSession(request: NextRequest, extraRequestHeaders: R
       .eq("auth_user_id", user.id)
       .eq("is_active", true)
       .maybeSingle();
-    if (!isHr(account?.app_role as string | undefined)) {
-      if (hrOnlyApi) return NextResponse.json({ success: false, message: "Fitur ini hanya untuk HR." }, { status: 403 });
+    if (!isHrOrManager(account?.app_role as string | undefined)) {
+      if (staffOnlyApi) return NextResponse.json({ success: false, message: "Fitur ini hanya untuk HR atau Manager." }, { status: 403 });
       const landingUrl = request.nextUrl.clone();
       landingUrl.pathname = "/";
       landingUrl.search = "?akses=ditolak";

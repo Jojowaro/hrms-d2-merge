@@ -60,7 +60,7 @@ export default function PosisiKompetensiShell({
 }) {
   const pathname = usePathname();
   const { t } = useLanguage();
-  // Role asli dari d3_user_access; server juga memeriksa role ini di setiap perubahan data.
+  // Role dari b2_register.app_role; server juga memeriksa role ini di setiap perubahan data (utils/d1Access.ts).
   const [access, setAccess] = useState<D1Access>("readonly");
   const [accessLoading, setAccessLoading] = useState(true);
   const canEdit = canDo(access, "edit");
@@ -84,10 +84,12 @@ export default function PosisiKompetensiShell({
           return;
         }
 
+        // Web gabungan: role dari b2_register (sumber role bersama), bukan d3_user_access yang tidak lagi disinkronkan di Neon.
         const { data: access } = await supabase
-          .from("d3_user_access")
+          .from("b2_register")
           .select("app_role")
           .eq("auth_user_id", user.id)
+          .eq("is_active", true)
           .maybeSingle();
 
         const metadataName = user.user_metadata?.full_name;

@@ -50,6 +50,9 @@ export function isHRManager(role?: string | null, email?: string | null): boolea
   const r = (role || '').toLowerCase();
   const e = (email || '').toLowerCase();
 
+  // Web gabungan: bila role sudah diketahui (dari b2_register), role yang menentukan; daftar email lama hanya cadangan.
+  if (r) return r === 'hr manager' || (r.includes('manager') && !r.includes('cash') && !r.includes('tax'));
+
   // Known HR Manager accounts
   if (
     e === 'yohana@andima.co.id' ||
@@ -74,11 +77,11 @@ export function isHRRecruiter(role?: string | null, email?: string | null): bool
   const r = (role || '').toLowerCase();
   const e = (email || '').toLowerCase();
 
-  if (
+  if (!r && (
     e.includes('recruiter') ||
     e.includes('demo.d3.employee') ||
     e.includes('demo.d3.hr')
-  ) {
+  )) {
     return true;
   }
 
@@ -140,8 +143,25 @@ export async function getAuthenticatedUserProfile(): Promise<UserProfile | null>
     // 2. Resolve Role
     let role = '';
 
-    // Direct match for Yohana: explicitly HR Manager
-    if (emailLower === 'yohana@andima.co.id') {
+    // Web gabungan: role utama dari b2_register.app_role (sumber role bersama D1–D4).
+    // MANAGER = HR Manager (keputusan Fit & Proper), HR = HR Recruiter (kelola pipeline).
+    try {
+      const { data: account } = await supabase
+        .from('b2_register')
+        .select('app_role')
+        .eq('auth_user_id', user.id)
+        .eq('is_active', true)
+        .maybeSingle();
+      if (account?.app_role === 'MANAGER') role = 'HR Manager';
+      else if (account?.app_role === 'HR') role = 'HR Recruiter';
+    } catch (err) {
+      console.warn('[Auth] b2_register role lookup error:', err);
+    }
+
+    // Direct match for Yohana: explicitly HR Manager (hanya bila role belum diketahui dari b2_register)
+    if (role) {
+      // sudah ditentukan dari b2_register
+    } else if (emailLower === 'yohana@andima.co.id') {
       role = 'HR Manager';
     } else if (emailLower.includes('recruiter')) {
       role = 'HR Recruiter';

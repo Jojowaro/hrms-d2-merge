@@ -3,7 +3,7 @@ import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/d1-server';
 import { accessFromAppRole, canDo, type D1Access, type D1Action } from '@/utils/d1AccessRules';
 
-/** Role D1 untuk user yang login, dibaca dari d3_user_access. Tanpa sesi Supabase = readonly. */
+/** Role D1 untuk user yang login, dibaca dari b2_register.app_role. Tanpa sesi = readonly. */
 export async function getD1Access(): Promise<{ access: D1Access; email: string | null }> {
   try {
     const cookieStore = await cookies();
@@ -11,10 +11,12 @@ export async function getD1Access(): Promise<{ access: D1Access; email: string |
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return { access: 'readonly', email: null };
 
+    // Web gabungan: role dari b2_register (sumber role bersama D1–D4), bukan d3_user_access yang tidak disinkronkan di Neon.
     const { data, error } = await supabase
-      .from('d3_user_access')
+      .from('b2_register')
       .select('app_role')
       .eq('auth_user_id', user.id)
+      .eq('is_active', true)
       .maybeSingle();
     if (error) {
       console.error('Gagal membaca role D1', { code: error.code, message: error.message });

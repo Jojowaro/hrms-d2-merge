@@ -219,3 +219,24 @@ export async function signUp(client: PoolClient, email: string, password: string
   );
   return buildUser(result.rows[0]);
 }
+
+/**
+ * Ganti password sendiri (PUT /auth/v1/user, dipakai halaman Profil D4). Password lama wajib benar.
+ * Disimpan sebagai hash bcrypt (pgcrypto), sama seperti akun baru dari signup.
+ */
+export async function updatePassword(client: PoolClient, authUserId: string, currentPassword: string, nextPassword: string) {
+  if (!nextPassword || nextPassword.length < 10) throw new AuthError(422, "weak_password", "Password minimal 10 karakter.");
+  if (!currentPassword) throw new AuthError(400, "invalid_credentials", "Password saat ini wajib diisi.");
+  if (currentPassword === nextPassword) throw new AuthError(422, "same_password", "Password baru harus berbeda dari password saat ini.");
+  const check = await client.query<RegisterRow & { ok: boolean }>(
+    `select ${REGISTER_COLUMNS},
+            case when password like '$2%' then password = crypt($2, password) else password = $2 end as ok
+     from public.b2_register where auth_user_id = $1 and password is not null
+     order by is_active desc nulls last limit 1`,
+    [authUserId, currentPassword],
+  );
+  const row = check.rows[0];
+  if (!row?.ok) throw new AuthError(400, "invalid_credentials", "Password saat ini salah.");
+  await client.query(`update public.b2_register set password = crypt($2, gen_salt('bf')) where id = $1`, [row.id, nextPassword]);
+  return buildUser(row);
+}

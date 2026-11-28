@@ -2,6 +2,7 @@
 // request PostgREST ke SQL. Di-cache beberapa menit.
 import type { PoolClient } from "pg";
 import { getPool } from "@/lib/neon/db";
+import { VIRTUAL_RELATIONS } from "@/lib/neon/d4-rules";
 
 export type ColumnInfo = { name: string; type: string; category: string };
 export type TableInfo = { name: string; kind: string; columns: Map<string, ColumnInfo>; columnOrder: string[]; primaryKey: string[] };
@@ -87,6 +88,18 @@ async function loadSchema(): Promise<SchemaInfo> {
     }
   }
 
+  // View D4 yang ditiru (lib/neon/d4-rules.ts): didaftarkan sebagai tabel hanya-baca.
+  for (const [name, relation] of Object.entries(VIRTUAL_RELATIONS)) {
+    if (tables.has(name)) continue;
+    tables.set(name, {
+      name,
+      kind: "virtual",
+      columns: new Map(relation.columns.map(([column, type]) => [column, { name: column, type, category: "" }])),
+      columnOrder: relation.columns.map(([column]) => column),
+      primaryKey: [],
+    });
+  }
+
   for (const virtual of VIRTUAL_FOREIGN_KEYS) {
     const exists = foreignKeys.some((fk) => fk.name === virtual.name);
     const tablesExist = tables.get(virtual.table)?.columns.has(virtual.columns[0]) && tables.get(virtual.refTable)?.columns.has(virtual.refColumns[0]);
@@ -97,10 +110,20 @@ async function loadSchema(): Promise<SchemaInfo> {
 }
 
 export async function getSchema(): Promise<SchemaInfo> {
-  const g = globalThis as SchemaGlobal;
+  const g = globalThis as SchemaGlobal & { __neonSchemaRefreshing?: boolean };
   if (g.__neonSchema) {
     const schema = await g.__neonSchema.catch(() => null);
-    if (schema && Date.now() - schema.loadedAt < CACHE_MS) return schema;
+    if (schema) {
+      // Cache kedaluwarsa: tetap pakai yang lama dan perbarui di latar, supaya request tidak menunggu.
+      if (Date.now() - schema.loadedAt >= CACHE_MS && !g.__neonSchemaRefreshing) {
+        g.__neonSchemaRefreshing = true;
+        loadSchema()
+          .then((fresh) => { g.__neonSchema = Promise.resolve(fresh); })
+          .catch(() => undefined)
+          .finally(() => { g.__neonSchemaRefreshing = false; });
+      }
+      return schema;
+    }
   }
   g.__neonSchema = loadSchema();
   g.__neonSchema.catch(() => {

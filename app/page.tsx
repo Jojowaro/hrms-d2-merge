@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import LandingPage from "@/components/landing/LandingPage";
 import { createClient } from "@/utils/supabase/server";
+import { cookies } from "next/headers";
+import { LANGUAGE_COOKIE, normalizeAppLanguage } from "@/lib/language";
 
 export const metadata: Metadata = {
   title: "Pilih Modul",
@@ -9,6 +11,7 @@ export const metadata: Metadata = {
 };
 
 const ROLE_LABELS: Record<string, string> = { HR: "HR", MANAGER: "Manager", EMPLOYEE: "Employee", STAFF: "Staff", MANAGEMENT: "Management" };
+const ROLE_LABELS_ID: Record<string, string> = { ...ROLE_LABELS, EMPLOYEE: "Karyawan", MANAGEMENT: "Manajemen" };
 
 // Alur web gabungan: login -> landing page (halaman ini) -> fitur.
 export default async function RootPage({ searchParams }: { searchParams: Promise<{ akses?: string }> }) {
@@ -28,13 +31,16 @@ export default async function RootPage({ searchParams }: { searchParams: Promise
   const userName = account?.full_name?.trim() || user.email?.split("@")[0] || "Pengguna";
   // Tujuan awal modul HR sama seperti aturan login D3 sebelumnya.
   const hrmsHref = role === "HR" ? "/face-biometric-attendance" : "/employees";
+  const language = normalizeAppLanguage((await cookies()).get(LANGUAGE_COOKIE)?.value);
+  const labels = language === "id" ? ROLE_LABELS_ID : ROLE_LABELS;
 
   return (
     <LandingPage
       hrmsHref={hrmsHref}
       userName={userName}
-      roleLabel={role ? ROLE_LABELS[role] ?? role : "Pengguna HRMS"}
+      roleLabel={role ? labels[role] ?? role : language === "id" ? "Pengguna HRMS" : "HRMS User"}
       accessDenied={akses === "ditolak"}
+      language={language}
     />
   );
 }

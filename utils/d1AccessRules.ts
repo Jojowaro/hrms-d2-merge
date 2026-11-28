@@ -1,6 +1,6 @@
 // Aturan hak akses D1 (dipakai server dan tampilan).
 // Arahan Mas Bram: minimal tiga level user; direktur/manajemen hanya membaca.
-//  - manager  : role MANAGER di d3_user_access -> tambah, ubah, hapus (soft delete), pulihkan
+//  - manager  : role MANAGER (b2_register.app_role) -> tambah, ubah, hapus (soft delete), pulihkan
 //  - hr       : role HR -> tambah dan ubah, tidak bisa hapus/pulihkan
 //  - readonly : role EMPLOYEE, tanpa login, atau akun demo Manajemen -> hanya melihat
 

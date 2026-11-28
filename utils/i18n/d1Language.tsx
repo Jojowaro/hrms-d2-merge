@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { EN_DICTIONARY } from "@/utils/i18n/dictionaries";
+import { onAppLanguageChange, readAppLanguage, setAppLanguage, type AppLanguage } from "@/lib/language";
 
 // Bahasa modul D1 memakai React Context API.
 // - Teks sumber di kode tetap Bahasa Indonesia dan sekaligus menjadi kunci kamus.
@@ -11,10 +12,12 @@ import { EN_DICTIONARY } from "@/utils/i18n/dictionaries";
 export type Lang = "ID" | "EN";
 export type TranslateVars = Record<string, string | number>;
 
-const STORAGE_KEY = "d1-lang";
+// Web gabungan: pilihan bahasa disimpan di cookie bersama (lib/language.ts), default English.
+const toLang = (language: AppLanguage): Lang => (language === "id" ? "ID" : "EN");
 
 // Bahasa aktif untuk kode di luar komponen React (mis. helper SweetAlert di utils/d1Alert.ts).
-let activeLang: Lang = "ID";
+// Di browser langsung dari cookie bersama, supaya helper di luar React memakai bahasa yang benar sejak awal.
+let activeLang: Lang = typeof document === "undefined" ? "EN" : toLang(readAppLanguage());
 const reportedMissing = new Set<string>();
 
 function fill(text: string, vars?: TranslateVars) {
@@ -53,28 +56,20 @@ type LanguageContextValue = {
   locale: string;
 };
 
-// Nilai default dipakai komponen yang dirender di luar Provider (mis. Sidebar/Pagination di halaman non-D1):
-// tetap Bahasa Indonesia, tanpa error.
+// Nilai default dipakai komponen yang dirender di luar Provider: English (bahasa awal web gabungan), tanpa error.
 const LanguageContext = createContext<LanguageContextValue>({
-  lang: "ID",
+  lang: "EN",
   setLang: () => {},
-  t: (text, vars) => translate(text, vars, "ID"),
-  locale: localeFor("ID"),
+  t: (text, vars) => translate(text, vars, "EN"),
+  locale: localeFor("EN"),
 });
 
-export function LanguageProvider({ children }: { children: ReactNode }) {
-  const [lang, setLangState] = useState<Lang>("ID");
+export function LanguageProvider({ children, initialLanguage = "en" }: { children: ReactNode; initialLanguage?: AppLanguage }) {
+  // Bahasa awal dari cookie bersama, dibaca server (app/manajemen-posisi-dan-kompetensi/layout.tsx).
+  const [lang, setLangState] = useState<Lang>(() => toLang(initialLanguage));
 
-  // Pilihan bahasa diingat per browser.
-  useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(STORAGE_KEY);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      if (saved === "EN" || saved === "ID") setLangState(saved);
-    } catch {
-      // localStorage tidak tersedia: pakai default (ID).
-    }
-  }, []);
+  // Ikuti toggle bahasa dari modul mana pun (sidebar, D2, D3, D4).
+  useEffect(() => onAppLanguageChange((next) => setLangState(toLang(next))), []);
 
   useEffect(() => {
     activeLang = lang;
@@ -83,12 +78,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
 
   const setLang = useCallback((next: Lang) => {
     activeLang = next;
-    setLangState(next);
-    try {
-      window.localStorage.setItem(STORAGE_KEY, next);
-    } catch {
-      // abaikan
-    }
+    setAppLanguage(next === "EN" ? "en" : "id");
   }, []);
 
   const t = useCallback((text: string, vars?: TranslateVars) => translate(text, vars, lang), [lang]);

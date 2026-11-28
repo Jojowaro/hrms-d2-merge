@@ -201,11 +201,12 @@ function DepartmentsContent() {
         )}
 
         {canEdit && (
-        <section className="border-b border-[#becabd]/50 pb-6">
+        // Kartu putih yang serasi dengan tabel di bawahnya (web gabungan).
+        <section className="rounded-lg border border-[#becabd]/50 bg-white p-4 sm:p-5">
           <h2 className="text-sm font-bold text-[#121b2e]">
             {editingDepartment ? t("Ubah Departemen") : t("Tambah Departemen Baru")}
           </h2>
-          <form onSubmit={handleSubmit} className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-end">
+          <form onSubmit={handleSubmit} className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-start">
             <label className="flex-1 text-xs font-semibold text-[#4d5f81]">
               <span className="flex items-center justify-between">
                 {t("Nama Departemen")}
@@ -246,7 +247,8 @@ function DepartmentsContent() {
                 </span>
               )}
             </label>
-            <div className="flex gap-2">
+            {/* Sejajar dengan kotak isian (bukan dengan teks petunjuk di bawahnya): label 16px + jarak 6px. */}
+            <div className="flex gap-2 sm:pt-[22px]">
               <button
                 type="submit"
                 disabled={isSaving || Boolean(duplicateDepartment) || nameTooShort || nameHasInvalidChars}

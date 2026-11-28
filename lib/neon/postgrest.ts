@@ -3,9 +3,20 @@
 // filter (eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd, ov, match, fts, not, or/and),
 // order, limit/offset, count, single(), insert/upsert/update/delete dengan return=representation, dan RPC.
 import type { PoolClient } from "pg";
-import { getFunction, getSchema, type ForeignKey, type SchemaInfo, type TableInfo } from "@/lib/neon/schema";
+import { getFunction, type ForeignKey, type SchemaInfo, type TableInfo } from "@/lib/neon/schema";
 import { PORTED_FUNCTIONS_SQL, PORTED_RPC_NAMES } from "@/lib/neon/ported-functions";
-import { isHr, isHrOnlyTable } from "@/lib/access-rules";
+import { isHrOrManager, isStaffOnlyTable } from "@/lib/access-rules";
+import {
+  D4_ME_SQL,
+  D4_PORTED_FUNCTIONS_SQL,
+  D4_PORTED_RPC_NAMES,
+  D4_ROLE_SQL,
+  VIRTUAL_RELATIONS,
+  d4ReadFilterSql,
+  historyParent,
+  isD4Table,
+  prepareD4Insert,
+} from "@/lib/neon/d4-rules";
 
 export class PostgrestError extends Error {
   constructor(
@@ -61,9 +72,9 @@ function assertTableAccess(access: Access, table: string, write: boolean) {
     }
     return;
   }
-  // D1 & D2 hanya untuk HR (lib/access-rules.ts).
-  if (isHrOnlyTable(table) && !isHr(access.appRole)) {
-    throw new PostgrestError(403, "42501", `permission denied for table ${table}`, null, "Fitur ini hanya untuk HR.");
+  // D1 & D2 hanya untuk HR & Manager (lib/access-rules.ts).
+  if (isStaffOnlyTable(table) && !isHrOrManager(access.appRole)) {
+    throw new PostgrestError(403, "42501", `permission denied for table ${table}`, null, "Fitur ini hanya untuk HR atau Manager.");
   }
   if (write && SERVER_WRITE_ONLY_TABLES.has(table)) {
     throw new PostgrestError(403, "42501", `permission denied for table ${table}`, null, "Tabel ini hanya bisa diubah dari server.");
@@ -468,6 +479,18 @@ function limitSql(node: QueryNode) {
   return sql;
 }
 
+/** Sumber FROM untuk tabel: tabel asli, atau subquery untuk view D4 yang ditiru (lib/neon/d4-rules.ts). */
+function relationSql(table: TableInfo) {
+  const virtual = VIRTUAL_RELATIONS[table.name];
+  return virtual ? `(${virtual.sql})` : `public.${quoteIdent(table.name)}`;
+}
+
+/** Filter baris pengganti RLS (saat ini untuk tabel D4) bagi user login biasa. */
+function rowFilterSql(ctx: BuildContext, table: TableInfo, alias: string): string | null {
+  if (ctx.access.role === "service_role" || !isD4Table(table.name)) return null;
+  return d4ReadFilterSql(table.name, alias);
+}
+
 /** Daftar kolom SELECT (ekspresi AS "kunci") untuk node pada tabel/alias tertentu. */
 function selectListSql(ctx: BuildContext, node: QueryNode, table: TableInfo, alias: string): string {
   const items: string[] = [];
@@ -498,7 +521,9 @@ function selectListSql(ctx: BuildContext, node: QueryNode, table: TableInfo, ali
     const rowAlias = `_e${ctx.aliasCounter}`;
     const childSelect = selectListSql(ctx, field.node, resolved.target, childAlias);
     const where = [joinSql(resolved, childAlias, alias), ...field.node.conditions.map((c) => conditionSql(ctx, resolved.target, childAlias, c))];
-    const from = `from public.${quoteIdent(resolved.target.name)} ${childAlias} where ${where.join(" and ")}`;
+    const childFilter = rowFilterSql(ctx, resolved.target, childAlias);
+    if (childFilter) where.push(childFilter);
+    const from = `from ${relationSql(resolved.target)} ${childAlias} where ${where.join(" and ")}`;
     const key = quoteIdent(field.alias ?? field.relation);
     if (resolved.many) {
       const inner = `select ${childSelect} ${from}${orderSql(resolved.target, childAlias, field.node.order, ctx.access)}${limitSql(field.node)}`;
@@ -514,12 +539,16 @@ function selectListSql(ctx: BuildContext, node: QueryNode, table: TableInfo, ali
 /** Kondisi WHERE top-level, termasuk syarat !inner pada embed. */
 function whereSql(ctx: BuildContext, node: QueryNode, table: TableInfo, alias: string): string {
   const parts = node.conditions.map((condition) => conditionSql(ctx, table, alias, condition));
+  const filter = rowFilterSql(ctx, table, alias);
+  if (filter) parts.push(filter);
   for (const field of node.fields) {
     if (field.kind !== "embed" || !field.inner) continue;
     const resolved = resolveEmbed(ctx.schema, table, field);
     const childAlias = `t${++ctx.aliasCounter}`;
     const childWhere = [joinSql(resolved, childAlias, alias), ...field.node.conditions.map((c) => conditionSql(ctx, resolved.target, childAlias, c))];
-    parts.push(`exists (select 1 from public.${quoteIdent(resolved.target.name)} ${childAlias} where ${childWhere.join(" and ")})`);
+    const childFilter = rowFilterSql(ctx, resolved.target, childAlias);
+    if (childFilter) childWhere.push(childFilter);
+    parts.push(`exists (select 1 from ${relationSql(resolved.target)} ${childAlias} where ${childWhere.join(" and ")})`);
   }
   return parts.length ? ` where ${parts.join(" and ")}` : "";
 }
@@ -583,8 +612,33 @@ export type TableRequest = {
   body: unknown;
 };
 
-export async function executeTableRequest(client: PoolClient, access: Access, request: TableRequest): Promise<PostgrestResult> {
-  const schema = await getSchema();
+/** Aturan tulis D4 (pengganti RLS "with check" + default kolom pelaku). Mengubah rows di tempat. */
+async function applyD4InsertRules(client: PoolClient, table: TableInfo, rows: Record<string, unknown>[]) {
+  const identity = await client.query<{ role: string | null; me: string | null; sub: string | null }>(
+    `select ${D4_ROLE_SQL} as role, ${D4_ME_SQL} as me, nullif(current_setting('request.jwt.claim.sub', true), '') as sub`,
+  );
+  const { role, me, sub } = identity.rows[0] ?? { role: null, me: null, sub: null };
+  const parent = historyParent(table.name);
+  let owners = new Map<string, string>();
+  if (parent) {
+    const ids = rows.map((row) => String(row[parent.key] ?? "")).filter(Boolean);
+    const result = await client.query<{ id: string; employee_id: string }>(
+      `select id::text, employee_id::text from public.${quoteIdent(parent.parent)} where id::text = any($1::text[])`,
+      [ids],
+    );
+    owners = new Map(result.rows.map((row) => [row.id, row.employee_id]));
+  }
+  const denied = prepareD4Insert(table.name, rows, { role, me, sub: sub ?? "" }, new Set(table.columns.keys()), (row) =>
+    parent ? owners.get(String(row[parent.key] ?? "")) : null,
+  );
+  if (denied) throw new PostgrestError(403, "42501", denied);
+}
+
+/**
+ * schema wajib dimuat pemanggil SEBELUM transaksi dibuka (lihat handler.ts): memuat skema butuh koneksi pool
+ * tersendiri, dan kalau dilakukan di dalam transaksi, request paralel bisa saling menunggu koneksi (deadlock pool).
+ */
+export async function executeTableRequest(client: PoolClient, access: Access, request: TableRequest, schema: SchemaInfo): Promise<PostgrestResult> {
   const table = getTable(schema, request.table);
   const method = request.method.toUpperCase();
   const write = !["GET", "HEAD"].includes(method);
@@ -594,7 +648,14 @@ export async function executeTableRequest(client: PoolClient, access: Access, re
   const single = wantsSingleObject(request.headers.get("accept"));
   const node = parseQuery(request.params);
   const ctx: BuildContext = { schema, params: new Params(), access, aliasCounter: 0 };
-  const source = `public.${quoteIdent(table.name)}`;
+  const source = relationSql(table);
+  if (write && VIRTUAL_RELATIONS[table.name]) {
+    throw new PostgrestError(405, "PGRST117", `${table.name} hanya bisa dibaca`);
+  }
+  // D4 dirancang insert-only (riwayat lewat tabel *_versions): ubah/hapus langsung hanya untuk kode server.
+  if (isD4Table(table.name) && access.role !== "service_role" && (method === "PATCH" || method === "DELETE")) {
+    throw new PostgrestError(403, "42501", `permission denied for table ${table.name}`, null, "Data D4 tidak dapat diubah atau dihapus langsung.");
+  }
 
   if (method === "GET" || method === "HEAD") {
     const where = whereSql(ctx, node, table, "t0");
@@ -620,9 +681,16 @@ export async function executeTableRequest(client: PoolClient, access: Access, re
     if (!rows.length || rows.some((row) => !row || typeof row !== "object")) {
       throw new PostgrestError(400, "PGRST102", "Empty or invalid json");
     }
+    if (isD4Table(table.name) && access.role !== "service_role") {
+      await applyD4InsertRules(client, table, rows);
+    }
     const columnsParam = request.params.get("columns");
     const columns = columnsParam
-      ? columnsParam.split(",").map((column) => column.replace(/"/g, "").trim()).filter(Boolean)
+      ? Array.from(new Set([
+          ...columnsParam.split(",").map((column) => column.replace(/"/g, "").trim()).filter(Boolean),
+          // Kolom pelaku D4 yang diisi applyD4InsertRules tidak ada di parameter columns dari supabase-js.
+          ...(isD4Table(table.name) ? ["actor_auth_user_id", "actor_employee_id"].filter((column) => table.columns.has(column) && column in rows[0]) : []),
+        ]))
       : Array.from(new Set(rows.flatMap((row) => Object.keys(row))));
     for (const column of columns) {
       if (!table.columns.has(column)) {
@@ -715,9 +783,12 @@ export async function executeRpc(
   if (PORTED_RPC_NAMES.has(name)) {
     await client.query(PORTED_FUNCTIONS_SQL);
     schemaName = "pg_temp";
+  } else if (D4_PORTED_RPC_NAMES.includes(name)) {
+    await client.query(D4_PORTED_FUNCTIONS_SQL);
+    schemaName = "pg_temp";
   } else if (PUBLIC_RPC_PATTERN.test(name)) {
-    if (access.role !== "service_role" && isHrOnlyTable(name) && !isHr(access.appRole)) {
-      throw new PostgrestError(403, "42501", `permission denied for function ${name}`, null, "Fitur ini hanya untuk HR.");
+    if (access.role !== "service_role" && isStaffOnlyTable(name) && !isHrOrManager(access.appRole)) {
+      throw new PostgrestError(403, "42501", `permission denied for function ${name}`, null, "Fitur ini hanya untuk HR atau Manager.");
     }
     schemaName = "public";
   } else {

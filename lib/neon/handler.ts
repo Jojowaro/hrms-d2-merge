@@ -5,11 +5,13 @@
 //   /storage/v1/...        -> file (lib/neon/storage.ts)
 // Dipanggil dari route app/api/neon/[...path] (browser) dan langsung di proses server (lib/neon/server-fetch.ts).
 import { randomUUID } from "node:crypto";
-import { withTransaction, type RequestClaims } from "@/lib/neon/db";
+import { getPool, withTransaction, type RequestClaims } from "@/lib/neon/db";
+import { isStaffOnlyTable } from "@/lib/access-rules";
 import { NEON_API_PATH, NEON_PUBLIC_KEY } from "@/lib/neon/config";
 import { executeRpc, executeTableRequest, PostgrestError, type Access, type PostgrestResult } from "@/lib/neon/postgrest";
-import { AuthError, readAccessToken, refreshSession, signInWithPassword, signUp, userFromClaims, type AccessClaims } from "@/lib/neon/auth";
+import { AuthError, readAccessToken, refreshSession, signInWithPassword, signUp, updatePassword, userFromClaims, type AccessClaims } from "@/lib/neon/auth";
 import { createSignedPath, getObject, putObject, removeObjects, verifySignedPath } from "@/lib/neon/storage";
+import { getSchema } from "@/lib/neon/schema";
 
 type ResolvedAccess = Access & { claims?: AccessClaims };
 
@@ -89,6 +91,16 @@ function databaseError(error: unknown) {
 async function handleRest(request: Request, url: URL, rest: string[]) {
   try {
     const access = resolveAccess(request.headers);
+    // Tabel/RPC khusus HR & Manager (D1, D2): role dibaca segar dari b2_register, bukan dari token (token baru
+    // diperbarui ~1 jam), supaya perubahan role langsung berlaku tanpa login ulang.
+    const target = rest[0] === "rpc" ? rest[1] ?? "" : decodeURIComponent(rest[0] ?? "");
+    if (access.role === "authenticated" && access.userId && isStaffOnlyTable(target)) {
+      const fresh = await getPool().query<{ app_role: string }>(
+        "select app_role::text as app_role from public.b2_register where auth_user_id = $1 and coalesce(is_active, true) limit 1",
+        [access.userId],
+      );
+      access.appRole = fresh.rows[0]?.app_role;
+    }
     const txOptions = { rollback: /tx=rollback/.test(request.headers.get("prefer") ?? "") };
     if (rest[0] === "rpc" && rest[1]) {
       const args = (request.method === "GET" || request.method === "HEAD"
@@ -99,6 +111,8 @@ async function handleRest(request: Request, url: URL, rest: string[]) {
     }
     if (rest.length !== 1) return json(404, { code: "PGRST125", message: "Invalid path specified in request URL", details: null, hint: null });
     const body = ["POST", "PATCH", "PUT"].includes(request.method) ? await readJsonBody(request) : null;
+    // Skema dimuat sebelum transaksi supaya tidak butuh koneksi kedua saat koneksi transaksi sedang dipegang.
+    const schema = await getSchema();
     const result = await withTransaction(claimsFor(access), (client) =>
       executeTableRequest(client, access, {
         method: request.method,
@@ -106,7 +120,7 @@ async function handleRest(request: Request, url: URL, rest: string[]) {
         params: url.searchParams,
         headers: request.headers,
         body,
-      }),
+      }, schema),
       txOptions,
     );
     return postgrestResponse(result);
@@ -144,6 +158,14 @@ async function handleAuth(request: Request, url: URL, rest: string[]) {
       const claims = readAccessToken(bearerToken(request.headers));
       if (!claims) return authError(401, "bad_jwt", "invalid JWT: unable to parse or verify signature, token is expired");
       if (request.method === "GET") return json(200, userFromClaims(claims));
+      if (request.method === "PUT") {
+        const body = ((await readJsonBody(request)) ?? {}) as { password?: string; current_password?: string; email?: string; data?: unknown };
+        if (!body.password || body.email || body.data) return authError(400, "not_supported", "Versi Neon hanya mendukung ganti password.");
+        const user = await withTransaction({ role: "authenticated", sub: claims.sub }, (client) =>
+          updatePassword(client, claims.sub, body.current_password ?? "", body.password ?? ""),
+        );
+        return json(200, user);
+      }
       return authError(400, "not_supported", "Ubah akun belum didukung pada versi Neon");
     }
 

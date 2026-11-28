@@ -3,6 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { en, type TranslationType } from "./en";
 import { id } from "./id";
+import { onAppLanguageChange, setAppLanguage } from "@/lib/language";
 
 export type Language = "en" | "id";
 
@@ -26,7 +27,7 @@ interface LanguageContextProps {
   ) => string;
 }
 
-const STORAGE_KEY = "andima_lang";
+// Web gabungan: pilihan bahasa disimpan di cookie bersama (lib/language.ts), default English.
 
 const dictionaries: Record<Language, TranslationType> = {
   en,
@@ -78,55 +79,20 @@ const LanguageContext = createContext<LanguageContextProps>({
   },
 });
 
-export function LanguageProvider({ children }: { children: React.ReactNode }) {
-  const [language, setLanguageState] = useState<Language>("en");
+export function LanguageProvider({ children, initialLanguage = "en" }: { children: React.ReactNode; initialLanguage?: Language }) {
+  // Bahasa awal dari cookie bersama, dibaca server di app/layout.tsx.
+  const [language, setLanguageState] = useState<Language>(initialLanguage);
 
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved === "en" || saved === "id") {
-        setLanguageState(saved);
-        document.documentElement.lang = saved;
-      } else {
-        document.documentElement.lang = "en";
-      }
-    } catch {
-      // LocalStorage access may be restricted
-    }
-
-    const handleStorage = (event: StorageEvent) => {
-      if (event.key === STORAGE_KEY && (event.newValue === "en" || event.newValue === "id")) {
-        setLanguageState(event.newValue);
-        document.documentElement.lang = event.newValue;
-      }
-    };
-
-    window.addEventListener("storage", handleStorage);
-    return () => window.removeEventListener("storage", handleStorage);
-  }, []);
+  // Ikuti toggle bahasa dari modul mana pun (sidebar, D1, D3, D4).
+  useEffect(() => onAppLanguageChange(setLanguageState), []);
 
   const setLanguage = useCallback((nextLang: Language) => {
-    setLanguageState(nextLang);
-    try {
-      localStorage.setItem(STORAGE_KEY, nextLang);
-      document.documentElement.lang = nextLang;
-    } catch {
-      // LocalStorage access may be restricted
-    }
+    setAppLanguage(nextLang);
   }, []);
 
   const toggleLanguage = useCallback(() => {
-    setLanguageState((prev) => {
-      const nextLang: Language = prev === "en" ? "id" : "en";
-      try {
-        localStorage.setItem(STORAGE_KEY, nextLang);
-        document.documentElement.lang = nextLang;
-      } catch {
-        // LocalStorage access may be restricted
-      }
-      return nextLang;
-    });
-  }, []);
+    setAppLanguage(language === "en" ? "id" : "en");
+  }, [language]);
 
   const t = useCallback(
     (
