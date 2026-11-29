@@ -185,6 +185,10 @@ function FitProperContent() {
   }, [router]);
 
   // Derived role permission
+  // Web gabungan (aturan D2 yang diketik pengguna): HR Recruiter sama dengan HR Manager, kecuali keputusan
+  // Lolos/Tolak di halaman ini. Jadi pengelolaan kriteria & ambang batas terbuka untuk semua staf HR yang bisa
+  // membuka halaman ini (akses halaman sudah dibatasi HR & Manager di proxy); keputusan tetap khusus HR Manager.
+  const canManageCriteria = Boolean(currentUser);
   const isManager = useMemo(() => {
     return isHRManager(currentUser?.role, currentUser?.email);
   }, [currentUser]);
@@ -1293,7 +1297,7 @@ function FitProperContent() {
                       setIsSettingModalOpen(true);
                     }}
                     className="p-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-white/50 transition-colors cursor-pointer shrink-0"
-                    title={isManager ? t('fitProper.calculation.settingTooltipManager', 'Capability Fit Setting (Kelola Kriteria & Ambang Batas)') : t('fitProper.calculation.settingTooltipViewer', 'Lihat Pengaturan Capability Fit')}
+                    title={canManageCriteria ? t('fitProper.calculation.settingTooltipManager', 'Capability Fit Setting (Kelola Kriteria & Ambang Batas)') : t('fitProper.calculation.settingTooltipViewer', 'Lihat Pengaturan Capability Fit')}
                     aria-label="Capability Fit Setting"
                   >
                     <MoreVertical className="w-4 h-4" />
@@ -1810,14 +1814,14 @@ function FitProperContent() {
                       {t('fitProper.settingModal.requirementListTitle', 'Requirement List')}
                     </h4>
                     <p className="text-xs text-slate-500">
-                      {isManager
+                      {canManageCriteria
                         ? t('fitProper.settingModal.requirementListSubtitle', 'Kelola daftar seluruh requirements (kriteria) untuk kandidat')
                         : (language === 'en' ? 'Standard requirements list for this position (Preview)' : 'Daftar seluruh requirement standar untuk posisi ini (Pratinjau)')}
                     </p>
                   </div>
 
                   {/* Add Requirement (Create) Button - Only for HR Manager */}
-                  {isManager && (
+                  {canManageCriteria && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1833,7 +1837,7 @@ function FitProperContent() {
                 </div>
 
                 {/* Inline Add Requirement Form */}
-                {isAddingReqInModal && isManager && (
+                {isAddingReqInModal && canManageCriteria && (
                   <form
                     onSubmit={handleAddNewRequirementInModal}
                     className="p-3.5 bg-blue-50/70 rounded-2xl border border-blue-200/80 animate-in fade-in duration-100 flex flex-col sm:flex-row items-center gap-2.5"
@@ -1884,7 +1888,7 @@ function FitProperContent() {
                           className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
                         >
                           {/* If editing inline */}
-                          {isEditing && isManager ? (
+                          {isEditing && canManageCriteria ? (
                             <div className="flex-1 flex items-center gap-2">
                               <input
                                 type="text"
@@ -1929,7 +1933,7 @@ function FitProperContent() {
                               </div>
 
                               {/* Separate Edit & Delete Icon Buttons - Enabled only for HR Manager */}
-                              {isManager ? (
+                              {canManageCriteria ? (
                                 <div className="flex items-center gap-1.5 shrink-0">
                                   <button
                                     type="button"
@@ -1997,7 +2001,7 @@ function FitProperContent() {
 
             {/* Modal Footer */}
             <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-3 shrink-0">
-              {!isManager ? (
+              {!canManageCriteria ? (
                 <>
                   <div className="flex items-center gap-1.5 text-xs text-amber-800 font-medium">
                     <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />

@@ -4,7 +4,7 @@
 // pelaku (actor_*). Di Neon semua itu belum ada (tidak ada auth.uid() dan RLS), jadi di sini ditiru tanpa mengubah
 // skema Neon. Sumber aturan: supabase/migrations-d4 (terutama 20261013120000, 20261108120000, 20261120120000).
 //
-//   Role D4: app_role HR -> HR; jabatan DIR-* -> MANAGEMENT; app_role MANAGER atau jabatan *-MGR -> MANAGER; lainnya EMPLOYEE.
+//   Role D4 (dokumen Role Jobdesk Fitur D4): DIR-* -> MANAGEMENT; *-MGR -> MANAGER; staf HR (HCC-*) -> HR; lainnya EMPLOYEE.
 //   Baca  : HR/MANAGER/MANAGEMENT melihat semua; EMPLOYEE hanya baris miliknya (employee_id = dirinya).
 //   Tulis : hanya HR/MANAGER, tidak untuk dirinya sendiri; KPI harian boleh diisi sendiri (hanya miliknya).
 //           Kolom pelaku selalu diisi dari akun yang login, bukan dari isi request.
@@ -18,14 +18,16 @@ export const D4_ME_SQL = `(select r.id from public.b2_register r
     and r.registration_status in ('APPROVED', 'PROVISIONED') limit 1)`;
 
 /**
- * Pengganti public.d4_current_role(). Web gabungan: role HR/Manager dari b2_register.app_role (sumber role bersama
- * D1–D4) didahulukan, karena data jabatan di Neon tidak memakai kode POS-HR milik sandbox D4 — staf HR berjabatan
- * HCC-HR-MGR / HCC-HRA, sehingga tanpa ini tidak ada akun HR di D4. Sisanya mengikuti aturan jabatan D4.
+ * Pengganti public.d4_current_role(), mengikuti dokumen "Role Jobdesk Fitur Modul D4" (28 Nov 2026):
+ *   Management = Direktur (jabatan DIR-*), hanya membaca
+ *   Manager    = jabatan *-MGR, termasuk HR Manager (hak tulis sama dengan HR)
+ *   HR         = pegawai berjabatan HR (staf departemen HCC selain manager; juga kode sandbox POS-HR/DEMO-D3-HR)
+ *   Employee   = pegawai lain
  */
 export const D4_ROLE_SQL = `(select case
-    when r.app_role::text = 'HR' or p.code in ('POS-HR', 'DEMO-D3-HR') then 'HR'
     when p.code like 'DIR-%' then 'MANAGEMENT'
-    when r.app_role::text = 'MANAGER' or p.code like '%-MGR' then 'MANAGER'
+    when p.code like '%-MGR' then 'MANAGER'
+    when p.code in ('POS-HR', 'DEMO-D3-HR') or p.code like 'HCC-%' then 'HR'
     else 'EMPLOYEE' end
   from public.b2_register r left join public.d3_positions p on p.id = r.position_id
   where r.auth_user_id = ${CLAIM_SUB_SQL} and coalesce(r.is_active, true) and r.full_name is not null
@@ -120,7 +122,8 @@ export function prepareD4Insert(
 
   for (const row of rows) {
     if (table === "d4_kpi_daily_entries") {
-      // Daily KPI: diisi sendiri, hanya untuk dirinya.
+      // Daily KPI: diisi sendiri, hanya untuk dirinya; Direktur (Management) tidak mengisi.
+      if (ctx.role === "MANAGEMENT") return "Direktur tidak mengisi Daily KPI; peran Management hanya membaca.";
       if (row.employee_id !== ctx.me) return "Daily KPI hanya dapat diisi untuk diri sendiri.";
     } else if (table === "d4_period_reopenings") {
       if (ctx.role !== "HR") return "Hanya HR yang dapat membuka kembali periode.";

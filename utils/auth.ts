@@ -1,4 +1,5 @@
 import { createClient } from '@/utils/supabase/client';
+import { resolveD2Role } from '@/lib/d2-roles';
 
 export interface UserProfile {
   id: string;
@@ -143,19 +144,13 @@ export async function getAuthenticatedUserProfile(): Promise<UserProfile | null>
     // 2. Resolve Role
     let role = '';
 
-    // Web gabungan: role utama dari b2_register.app_role (sumber role bersama D1–D4).
-    // MANAGER = HR Manager (keputusan Fit & Proper), HR = HR Recruiter (kelola pipeline).
+    // Web gabungan: HR Manager = jabatan HR Manager (Kepala Departemen HR), staf HR lain = HR Recruiter
+    // (lib/d2-roles.ts, sesuai aturan D2 yang diketik pengguna).
     try {
-      const { data: account } = await supabase
-        .from('b2_register')
-        .select('app_role')
-        .eq('auth_user_id', user.id)
-        .eq('is_active', true)
-        .maybeSingle();
-      if (account?.app_role === 'MANAGER') role = 'HR Manager';
-      else if (account?.app_role === 'HR') role = 'HR Recruiter';
+      const d2Role = await resolveD2Role(supabase, user.id);
+      if (d2Role) role = d2Role;
     } catch (err) {
-      console.warn('[Auth] b2_register role lookup error:', err);
+      console.warn('[Auth] D2 role lookup error:', err);
     }
 
     // Direct match for Yohana: explicitly HR Manager (hanya bila role belum diketahui dari b2_register)

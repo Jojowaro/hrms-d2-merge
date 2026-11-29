@@ -4,7 +4,7 @@
 // order, limit/offset, count, single(), insert/upsert/update/delete dengan return=representation, dan RPC.
 import type { PoolClient } from "pg";
 import { getFunction, type ForeignKey, type SchemaInfo, type TableInfo } from "@/lib/neon/schema";
-import { PORTED_FUNCTIONS_SQL, PORTED_RPC_NAMES } from "@/lib/neon/ported-functions";
+import { D3_POLICIES, PORTED_FUNCTIONS_SQL, PORTED_RPC_NAMES } from "@/lib/neon/ported-functions";
 import { isHrOrManager, isStaffOnlyTable } from "@/lib/access-rules";
 import {
   D4_ME_SQL,
@@ -330,7 +330,10 @@ function parseQuery(params: URLSearchParams): QueryNode {
 // Pembangun SQL
 // ----------------------------------------------------------------------------
 
-type BuildContext = { schema: SchemaInfo; params: Params; access: Access; aliasCounter: number };
+/** usesD3Rules: query memakai aturan baris D3 → fungsi bantunya (pg_temp) harus dibuat dulu di transaksi ini. */
+type BuildContext = { schema: SchemaInfo; params: Params; access: Access; aliasCounter: number; usesD3Rules?: boolean };
+
+type PolicyMode = "select" | "update" | "delete";
 
 function getTable(schema: SchemaInfo, name: string): TableInfo {
   const table = schema.tables.get(name);
@@ -485,10 +488,30 @@ function relationSql(table: TableInfo) {
   return virtual ? `(${virtual.sql})` : `public.${quoteIdent(table.name)}`;
 }
 
-/** Filter baris pengganti RLS (saat ini untuk tabel D4) bagi user login biasa. */
-function rowFilterSql(ctx: BuildContext, table: TableInfo, alias: string): string | null {
-  if (ctx.access.role === "service_role" || !isD4Table(table.name)) return null;
-  return d4ReadFilterSql(table.name, alias);
+/** Ekspresi policy D3 memakai nama tabelnya sendiri (mis. b2_register.id); di query kita tabel diberi alias. */
+function qualifyPolicy(expression: string, table: string, alias: string) {
+  return expression.replace(new RegExp(`(?<![\\w.])${table}\\.`, "g"), `${alias}.`);
+}
+
+/**
+ * Filter baris pengganti RLS bagi user login biasa (bukan kunci server, bukan tamu):
+ *  - D4: lib/neon/d4-rules.ts
+ *  - D3 + b2_register: aturan RLS asli D3 (lib/neon/ported-functions.ts, dibuat scripts/generate-neon-d3-rules.mjs)
+ */
+function rowFilterSql(ctx: BuildContext, table: TableInfo, alias: string, mode: PolicyMode = "select"): string | null {
+  if (ctx.access.role !== "authenticated") return null;
+  if (isD4Table(table.name)) return mode === "select" ? d4ReadFilterSql(table.name, alias) : null;
+  const policies = D3_POLICIES[table.name];
+  if (!policies) return null;
+  ctx.usesD3Rules = true;
+  const expressions = mode === "select"
+    ? policies.select
+    : mode === "delete"
+      ? policies.delete
+      : policies.update.map((policy) => policy.using).filter((value): value is string => Boolean(value));
+  // RLS aktif tanpa aturan yang cocok = tidak ada baris yang boleh disentuh.
+  if (!expressions.length) return "false";
+  return `(${expressions.map((expression) => `(${qualifyPolicy(expression, table.name, alias)})`).join(" or ")})`;
 }
 
 /** Daftar kolom SELECT (ekspresi AS "kunci") untuk node pada tabel/alias tertentu. */
@@ -537,9 +560,9 @@ function selectListSql(ctx: BuildContext, node: QueryNode, table: TableInfo, ali
 }
 
 /** Kondisi WHERE top-level, termasuk syarat !inner pada embed. */
-function whereSql(ctx: BuildContext, node: QueryNode, table: TableInfo, alias: string): string {
+function whereSql(ctx: BuildContext, node: QueryNode, table: TableInfo, alias: string, mode: PolicyMode = "select"): string {
   const parts = node.conditions.map((condition) => conditionSql(ctx, table, alias, condition));
-  const filter = rowFilterSql(ctx, table, alias);
+  const filter = rowFilterSql(ctx, table, alias, mode);
   if (filter) parts.push(filter);
   for (const field of node.fields) {
     if (field.kind !== "embed" || !field.inner) continue;
@@ -660,6 +683,7 @@ export async function executeTableRequest(client: PoolClient, access: Access, re
   if (method === "GET" || method === "HEAD") {
     const where = whereSql(ctx, node, table, "t0");
     const selectList = selectListSql(ctx, node, table, "t0");
+    if (ctx.usesD3Rules) await client.query(PORTED_FUNCTIONS_SQL);
     const sql = `select to_jsonb(_r) as r from (select ${selectList} from ${source} t0${where}${orderSql(table, "t0", node.order, access)}${limitSql(node)}) _r`;
     const rows = method === "HEAD" ? [] : (await client.query<{ r: unknown }>(sql, ctx.params.values)).rows.map((row) => row.r);
 
@@ -667,6 +691,7 @@ export async function executeTableRequest(client: PoolClient, access: Access, re
     if (prefer.count || method === "HEAD") {
       const countCtx: BuildContext = { schema, params: new Params(), access, aliasCounter: 0 };
       const countWhere = whereSql(countCtx, node, table, "t0");
+      if (countCtx.usesD3Rules && !ctx.usesD3Rules) await client.query(PORTED_FUNCTIONS_SQL);
       const countResult = await client.query<{ c: string }>(`select count(*)::bigint as c from ${source} t0${countWhere}`, countCtx.params.values);
       total = Number(countResult.rows[0]?.c ?? 0);
     }
@@ -736,14 +761,55 @@ export async function executeTableRequest(client: PoolClient, access: Access, re
       return `${quoteIdent(column)} = ${ctx.params.add(encodeValue(value, type), type)}`;
     });
     if (!sets.length) return { status: prefer.returnRepresentation ? 200 : 204, body: prefer.returnRepresentation ? [] : null, empty: !prefer.returnRepresentation };
-    mutation = `update ${source} as t0 set ${sets.join(", ")}${whereSql(ctx, { ...node, fields: [] }, table, "t0")} returning t0.*`;
+    mutation = `update ${source} as t0 set ${sets.join(", ")}${whereSql(ctx, { ...node, fields: [] }, table, "t0", "update")} returning t0.*`;
   } else if (method === "DELETE") {
-    mutation = `delete from ${source} as t0${whereSql(ctx, { ...node, fields: [] }, table, "t0")} returning t0.*`;
+    mutation = `delete from ${source} as t0${whereSql(ctx, { ...node, fields: [] }, table, "t0", "delete")} returning t0.*`;
   } else {
     throw new PostgrestError(405, "PGRST117", `Unsupported HTTP method: ${method}`);
   }
 
   const created = method === "POST";
+
+  // Tabel dengan aturan baris D3: baris hasil tulis dicek dengan "WITH CHECK" sebelum transaksi disimpan.
+  const d3Policies = access.role === "authenticated" ? D3_POLICIES[table.name] : undefined;
+  if (d3Policies) {
+    await client.query(PORTED_FUNCTIONS_SQL);
+    const written = await client.query<{ rows: unknown[] }>(
+      `with _mut as (${mutation}) select coalesce(jsonb_agg(to_jsonb(_mut)), '[]'::jsonb) as rows from _mut`,
+      ctx.params.values,
+    );
+    const writtenRows = written.rows[0]?.rows ?? [];
+    const checks = method === "POST"
+      ? d3Policies.insert
+      : method === "PATCH"
+        ? d3Policies.update.map((policy) => policy.check).filter((value): value is string => Boolean(value))
+        : [];
+    if (writtenRows.length && method !== "DELETE") {
+      const allowed = checks.length ? checks.map((check) => `(${check})`).join(" or ") : "false";
+      const verdict = await client.query<{ bad: number }>(
+        `select count(*)::int as bad from jsonb_populate_recordset(null::public.${quoteIdent(table.name)}, $1::jsonb) as ${quoteIdent(table.name)}
+         where not coalesce((${allowed}), false)`,
+        [JSON.stringify(writtenRows)],
+      );
+      if ((verdict.rows[0]?.bad ?? 0) > 0) {
+        throw new PostgrestError(403, "42501", `new row violates row-level security policy for table "${table.name}"`);
+      }
+    }
+    if (!prefer.returnRepresentation) {
+      return { status: created ? 201 : 204, body: null, empty: true, contentRange: contentRange(0, writtenRows.length, prefer.count ? writtenRows.length : null) };
+    }
+    const outputCtx: BuildContext = { schema, params: new Params(), access, aliasCounter: 0 };
+    const selectList = selectListSql(outputCtx, node, table, "t0");
+    const rowsParam = outputCtx.params.add(JSON.stringify(writtenRows), "jsonb");
+    const rows = (
+      await client.query<{ r: unknown }>(
+        `select to_jsonb(_r) as r from (select ${selectList} from jsonb_populate_recordset(null::public.${quoteIdent(table.name)}, ${rowsParam}) t0) _r`,
+        outputCtx.params.values,
+      )
+    ).rows.map((row) => row.r);
+    return { status: created ? 201 : 200, body: single ? singleOrError(rows) : rows, contentRange: contentRange(0, rows.length, prefer.count ? rows.length : null) };
+  }
+
   if (!prefer.returnRepresentation) {
     const result = await client.query<{ c: string }>(`with _mut as (${mutation}) select count(*)::bigint as c from _mut`, ctx.params.values);
     const count = Number(result.rows[0]?.c ?? 0);
@@ -752,6 +818,7 @@ export async function executeTableRequest(client: PoolClient, access: Access, re
 
   // Kolom hasil: pakai "select" dari URL (boleh embed) terhadap baris yang baru ditulis.
   const selectList = selectListSql(ctx, node, table, "t0");
+  if (ctx.usesD3Rules) await client.query(PORTED_FUNCTIONS_SQL);
   const rows = (
     await client.query<{ r: unknown }>(`with _mut as (${mutation}) select to_jsonb(_r) as r from (select ${selectList} from _mut t0) _r`, ctx.params.values)
   ).rows.map((row) => row.r);

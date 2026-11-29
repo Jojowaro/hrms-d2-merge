@@ -10,7 +10,7 @@ import {
   AlertCircle 
 } from 'lucide-react';
 import { CandidateWithJob, EmployeeTier } from '@/app/squad-d2/src/types/candidate';
-import { UserProfile, isHRManager } from '@/utils/auth';
+import { UserProfile } from '@/utils/auth';
 import { useLanguage } from '@/lib/d2-i18n/LanguageContext';
 
 export interface EmployeeProvisioningData {
@@ -39,7 +39,9 @@ export const EmployeeProvisioningModal: React.FC<EmployeeProvisioningModalProps>
   onConfirmHiring,
 }) => {
   const { t } = useLanguage();
-  const isManager = isHRManager(currentUser?.role);
+  // Web gabungan (aturan D2 yang diketik pengguna): HR Recruiter sama dengan HR Manager kecuali keputusan Lolos/Tolak
+  // di Fit & Proper, jadi provisioning terbuka untuk semua staf HR yang bisa membuka kanban (dibatasi di proxy).
+  const canProvision = Boolean(currentUser);
 
   const [tier, setTier] = useState<EmployeeTier>('trainee');
   const [employeeId, setEmployeeId] = useState('');
@@ -89,7 +91,7 @@ export const EmployeeProvisioningModal: React.FC<EmployeeProvisioningModalProps>
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isManager) {
+    if (!canProvision) {
       setErrorMsg(t('kanban.provisioning.errors.accessDenied', 'Akses ditolak: Hanya HR Manager yang berwenang mengeksekusi konversi ke karyawan resmi.'));
       return;
     }
@@ -187,7 +189,7 @@ export const EmployeeProvisioningModal: React.FC<EmployeeProvisioningModalProps>
           </p>
 
           {/* Role Check Alert if not HR Manager */}
-          {!isManager && (
+          {!canProvision && (
             <div className="mb-4 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2 font-medium">
               <Lock className="w-4 h-4 shrink-0 text-amber-600" />
               <span>
@@ -329,9 +331,9 @@ export const EmployeeProvisioningModal: React.FC<EmployeeProvisioningModalProps>
               </button>
               <button
                 type="submit"
-                disabled={!isManager || isSubmitting}
+                disabled={!canProvision || isSubmitting}
                 className={`w-full sm:w-auto px-6 py-2.5 rounded-xl text-white text-xs font-bold shadow-md transition-all flex items-center justify-center gap-2 ${
-                  isManager && !isSubmitting
+                  canProvision && !isSubmitting
                     ? 'bg-emerald-600 hover:bg-emerald-700 hover:shadow-lg cursor-pointer'
                     : 'bg-slate-300 text-slate-500 cursor-not-allowed shadow-none'
                 }`}

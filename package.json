@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
+    "generate:d3-rules": "node scripts/generate-neon-d3-rules.mjs",
     "test:rls:d3": "bash scripts/test-d3-profile-rls.sh",
     "test:session-idle": "bash scripts/test-d3-automatic-idle-logout.sh"
   },
