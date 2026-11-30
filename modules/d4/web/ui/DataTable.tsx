@@ -1,11 +1,14 @@
 "use client";
 
-import { Check, ChevronDown, ChevronLeft, ChevronRight, MoveHorizontal, SearchX } from "lucide-react";
+import { Check, ChevronDown, MoveHorizontal, SearchX } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { pinJustSaved } from "../data/selectors";
 import { useLanguage } from "../i18n/LanguageProvider";
 import { cx } from "./primitives";
+import PaginationInfo from "@/components/ui/PaginationInfo";
+import PageCapsule from "@/components/ui/PageCapsule";
+import { PAGE_SIZE_OPTIONS, paginationClass as pager } from "@/components/ui/pagination";
 
 export type Column<T> = {
   key: string;
@@ -36,7 +39,7 @@ export type Selection<T> = {
   actions: ReactNode;
 };
 
-const PAGE_SIZES = [10, 20, 50, 100] as const;
+const PAGE_SIZES = PAGE_SIZE_OPTIONS;
 
 // Below 640 px a row is a card: on a 390 px phone the pinned name and ⋮ columns left about 110 px for everything else.
 // Only one of the two layouts is rendered, so test ids stay unique; the server and tests (no matchMedia) get the table.
@@ -103,7 +106,6 @@ export function DataTable<T>({ rows: sorted, columns, rowKey, actions, emptyTitl
   const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
   const current = Math.min(page, pageCount);
   const visible = rows.slice((current - 1) * pageSize, current * pageSize);
-  const first = rows.length ? (current - 1) * pageSize + 1 : 0;
   const scroller = useRef<HTMLDivElement>(null);
   const [covered, setCovered] = useState(false);
   const [scrolled, setScrolled] = useState(false);
@@ -186,19 +188,11 @@ export function DataTable<T>({ rows: sorted, columns, rowKey, actions, emptyTitl
         <p className="max-w-md text-xs text-ink-3">{emptyText}</p>
       </div>}
     </div>}
-    {rows.length > 0 && <footer className={cx("flex flex-wrap items-center justify-between gap-3 border-t border-line py-3 text-xs text-ink-2", cellX)}>
-      <div className="flex flex-wrap items-center gap-3">
-        <span data-testid="table-count">{t("Showing {first}–{last} of {total} {noun}", { first, last: Math.min(current * pageSize, rows.length), total: rows.length, noun: t(noun, { count: rows.length }) })}</span>
-        {/* Picker first, then its unit ("10 per page"), as in the reference of 24 Nov 2026. */}
-        <span className="flex items-center gap-2.5 text-sm"><PageSizeSelect value={pageSize} onChange={(size) => { setPageSize(size); setPage(1); }} />{t("per page")}</span>
-      </div>
-      <nav aria-label={t("Pagination")} className="flex items-center gap-1">
-        <button type="button" data-testid="btn-page-prev" aria-label={t("Previous page")} disabled={current === 1} onClick={() => setPage(current - 1)} className="inline-flex size-8 items-center justify-center rounded-lg border border-line bg-surface disabled:opacity-40"><ChevronLeft className="size-4" /></button>
-        {pageWindow(current, pageCount).map((number, index) => number === "gap" ? <span key={`gap-${index}`} aria-hidden="true" className="px-1 text-ink-3">…</span> :
-          <button key={number} type="button" data-testid={`btn-page-${number}`} aria-current={number === current ? "page" : undefined} onClick={() => setPage(number)}
-            className={cx("inline-flex h-8 min-w-8 items-center justify-center rounded-lg px-2 font-semibold", number === current ? "bg-primary-600 text-white" : "border border-line bg-surface text-ink")}>{number}</button>)}
-        <button type="button" data-testid="btn-page-next" aria-label={t("Next page")} disabled={current === pageCount} onClick={() => setPage(current + 1)} className="inline-flex size-8 items-center justify-center rounded-lg border border-line bg-surface disabled:opacity-40"><ChevronRight className="size-4" /></button>
-      </nav>
+    {/* Web gabungan: footer sama dengan pagination tabel D1–D3 (components/ui/pagination.ts, gaya kapsul CRM). */}
+    {rows.length > 0 && <footer className={cx(pager.nav, "border-t border-line py-3", cellX)}>
+      <PaginationInfo page={current} totalPages={pageCount} pageSize={pageSize}
+        pageSizeControl={<PageSizeSelect value={pageSize} onChange={(size) => { setPageSize(size); setPage(1); }} />} />
+      <PageCapsule page={current} totalPages={pageCount} onPageChange={setPage} testIdPrefix="btn-page" />
     </footer>}
   </section>;
 }
@@ -292,8 +286,8 @@ function PageSizeSelect({ value, onChange }: { value: number; onChange: (size: n
 
   return <>
     <button ref={trigger} type="button" data-testid="select-page-size" aria-label={t("Rows per page")} aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined} onClick={toggle}
-      className="inline-flex h-9 w-[84px] items-center justify-between rounded-lg border border-line bg-surface pl-3.5 pr-2 text-sm font-semibold text-ink hover:border-primary-500 focus-visible:outline-2 focus-visible:outline-primary-500">
-      {value}<ChevronDown aria-hidden="true" className={cx("size-4 text-ink-2 transition-transform", open && "rotate-180")} />
+      className={cx(pager.pageSize, "pr-3")}>
+      {value}<ChevronDown aria-hidden="true" strokeWidth={3} className={cx("size-4 text-[#121b2e] transition-transform", open && "rotate-180")} />
     </button>
     {open && createPortal(<ul ref={list} id={listId} role="listbox" data-testid="options-page-size" aria-label={t("Rows per page")} onKeyDown={onListKey}
       style={{ top: position.top, left: position.left, width: position.width }} className="fixed z-[70] rounded-[10px] border border-line bg-surface p-1.5 text-sm shadow-card">

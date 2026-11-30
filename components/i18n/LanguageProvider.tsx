@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { messages, type SupportedLanguage, type TranslationKey } from "@/lib/i18n";
 import { onAppLanguageChange, setAppLanguage } from "@/lib/language";
@@ -29,11 +29,14 @@ export function LanguageProvider({ children, initialLanguage = "en" }: { childre
   }, [language]);
 
   // Ikuti toggle bahasa dari modul mana pun; render ulang halaman server D3 dalam bahasa baru.
+  // router.refresh() dipanggil di luar setState (memanggilnya di dalam updater memicu error React "setState in render").
+  const languageRef = useRef(language);
+  useEffect(() => { languageRef.current = language; }, [language]);
   useEffect(() => onAppLanguageChange((next) => {
-    setLanguageState((current) => {
-      if (current !== next) router.refresh();
-      return next;
-    });
+    if (languageRef.current === next) return;
+    languageRef.current = next;
+    setLanguageState(next);
+    router.refresh();
   }), [router]);
 
   const setLanguage = useCallback((nextLanguage: SupportedLanguage) => {

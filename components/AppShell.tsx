@@ -5,7 +5,10 @@ import { usePathname } from "next/navigation";
 import Sidebar from "@/components/Sidebar";
 import SessionIdleGuard from "@/components/SessionIdleGuard";
 import { SidebarProvider, useSidebar } from "@/components/SidebarContext";
-import { TicketNotificationProvider } from "@/components/TicketNotificationBell";
+import { TicketNotificationProvider, TicketNotificationSource } from "@/components/TicketNotificationBell";
+import { NotificationCenterProvider } from "@/components/notifications/NotificationCenter";
+import FeedbackNotificationSource from "@/components/notifications/FeedbackNotificationSource";
+import D4NotificationCache from "@/components/notifications/D4NotificationCache";
 import { pageBgClass } from "@/components/ui/styles";
 
 // Rute halaman internal yang memakai sidebar (gabungan D1 + D2 + D3).
@@ -108,10 +111,17 @@ export default function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <SidebarProvider>
-      <TicketNotificationProvider>
-        <SessionIdleGuard />
-        <ShellLayout>{children}</ShellLayout>
-      </TicketNotificationProvider>
+      {/* Satu lonceng notifikasi untuk semua modul: sumber global dipasang di sini, sumber khusus halaman
+          (tiket, D4) didaftarkan oleh halamannya sendiri. */}
+      <NotificationCenterProvider>
+        <TicketNotificationProvider>
+          <TicketNotificationSource />
+          <FeedbackNotificationSource />
+          <D4NotificationCache />
+          <SessionIdleGuard />
+          <ShellLayout>{children}</ShellLayout>
+        </TicketNotificationProvider>
+      </NotificationCenterProvider>
     </SidebarProvider>
   );
 }

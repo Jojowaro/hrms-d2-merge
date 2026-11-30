@@ -33,7 +33,7 @@ export default function EmployeeTable({ employees, summary }: EmployeeTableProps
   const [selectedDepartment, setSelectedDepartment] = useState("__all__");
   const [searchQuery, setSearchQuery] = useState("");
   const [page, setPage] = useState(1);
-  const pageSize = 10;
+  const [pageSize, setPageSize] = useState(10);
   const visibleEmployees = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();
     return employees.filter((employee) => {
@@ -105,7 +105,7 @@ export default function EmployeeTable({ employees, summary }: EmployeeTableProps
           ))}
         </div>
       )}
-      <TablePagination page={currentPage} pageSize={pageSize} totalItems={visibleEmployees.length} onPageChange={setPage} />
+      <TablePagination page={currentPage} pageSize={pageSize} totalItems={visibleEmployees.length} onPageChange={setPage} onPageSizeChange={setPageSize} />
     </div>
   );
 }

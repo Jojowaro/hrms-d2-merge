@@ -39,7 +39,6 @@ export const shared = {
   "Select {row}": { id: "Pilih {row}" },
   "Actions": { id: "Aksi" },
   "Just saved": { id: "Baru disimpan" },
-  "Showing {first}–{last} of {total} {noun}": { id: "Menampilkan {first}–{last} dari {total} {noun}" },
   "per page": { id: "per halaman" },
   "Rows per page": { id: "Baris per halaman" },
   "Pagination": { id: "Navigasi halaman" },

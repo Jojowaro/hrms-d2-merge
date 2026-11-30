@@ -311,7 +311,7 @@ export default function AttendanceProductivityPage() {
       return matchesSearch && matchesDate;
     });
   }, [attendances, searchQuery, startDate, endDate]);
-  const tablePageSize = 10;
+  const [tablePageSize, setTablePageSize] = useState(10);
   const totalPages = Math.max(1, Math.ceil(filteredData.length / tablePageSize));
   const currentPage = Math.min(tablePage, totalPages);
   const paginatedData = filteredData.slice((currentPage - 1) * tablePageSize, currentPage * tablePageSize);
@@ -723,7 +723,7 @@ export default function AttendanceProductivityPage() {
                 </table>
               </div>
             )}
-            <TablePagination page={currentPage} pageSize={tablePageSize} totalItems={filteredData.length} onPageChange={setTablePage} />
+            <TablePagination page={currentPage} pageSize={tablePageSize} totalItems={filteredData.length} onPageChange={setTablePage} onPageSizeChange={setTablePageSize} />
           </div>
 
           {/* DETAIL */}

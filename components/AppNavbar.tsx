@@ -4,21 +4,26 @@ import { Fragment, type ReactNode } from "react";
 import Link from "next/link";
 import { Menu } from "lucide-react";
 import HeaderAccount from "@/components/HeaderAccount";
+import LanguageToggle from "@/components/i18n/LanguageToggle";
+import { NotificationBell } from "@/components/notifications/NotificationCenter";
 import { useSidebar } from "@/components/SidebarContext";
 
-// Navbar bersama untuk semua halaman D1, D2, D3. Gaya visual diambil dari Andima CRM week9
-// (components/dashboard/DashboardHeader.tsx): hamburger biru, "ANDIMA HRMS", breadcrumb,
-// lalu di kanan kontrol milik masing-masing squad (toggle bahasa, lonceng) dan profil, dipisah garis tipis.
+// Navbar bersama untuk SEMUA halaman (D1–D4), gaya Andima CRM week9 (components/dashboard/DashboardHeader.tsx):
+// hamburger biru, "ANDIMA HRMS", breadcrumb, lalu di kanan (dipisah garis tipis) toggle bahasa yang sama,
+// satu lonceng notifikasi gabungan semua modul (components/notifications/NotificationCenter.tsx), dan profil.
+// Modul hanya mengisi breadcrumb; `actions` hanya untuk tambahan khusus (mis. label pratinjau D4).
 // Tinggi 58px dipertahankan karena halaman D3 (mis. presensi wajah) menghitung sisa layar dari angka ini.
 type AppNavbarProps = {
   breadcrumbs: ReactNode[];
+  /** Kontrol tambahan sebelum toggle bahasa (jarang dipakai). */
   actions?: ReactNode[];
   /** Bila diisi, chip akun menjadi tautan (mis. D4: ke halaman profil untuk ganti password). */
   accountHref?: string;
   accountLabel?: string;
 };
 
-export default function AppNavbar({ breadcrumbs, actions = [], accountHref, accountLabel }: AppNavbarProps) {
+export default function AppNavbar({ breadcrumbs, actions: extraActions = [], accountHref, accountLabel }: AppNavbarProps) {
+  const actions = [...extraActions, <LanguageToggle key="lang" />, <NotificationBell key="bell" />];
   const { toggleSidebar } = useSidebar();
   const current = breadcrumbs[breadcrumbs.length - 1];
 
@@ -64,7 +69,7 @@ export default function AppNavbar({ breadcrumbs, actions = [], accountHref, acco
             {action}
           </Fragment>
         ))}
-        {actions.length > 0 && <div className="hidden h-5 w-px bg-slate-200 sm:block" aria-hidden="true" />}
+        <div className="hidden h-5 w-px bg-slate-200 sm:block" aria-hidden="true" />
         {accountHref ? (
           <Link href={accountHref} aria-label={accountLabel} title={accountLabel} className="-mx-1.5 rounded-lg px-1.5 py-1 transition-colors hover:bg-slate-100">
             <HeaderAccount />

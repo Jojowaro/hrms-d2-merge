@@ -4,7 +4,6 @@ import { usePathname } from "next/navigation";
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import AppNavbar from "@/components/AppNavbar";
 import { useLanguage } from "@/utils/i18n/d1Language";
-import { LanguageToggle, NotificationBell } from "@/components/posisi-kompetensi/HeaderControls";
 import { createClient } from "@/utils/supabase/client";
 import { accessFromAppRole, canDo, type D1Access } from "@/utils/d1AccessRules";
 
@@ -144,7 +143,6 @@ export default function PosisiKompetensiShell({
       <div className="min-h-screen bg-[#f7f8ff] text-[#121b2e]">
         <AppNavbar
           breadcrumbs={["HRMS", t("Manajemen Posisi & Kompetensi"), t(PAGE_TITLES[pathname] || "Modul")]}
-          actions={[<LanguageToggle key="lang" />, <NotificationBell key="bell" />]}
         />
 
         {/* Page Content */}

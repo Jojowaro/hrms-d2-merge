@@ -57,6 +57,13 @@ function pageNumber(params: SearchParams) {
   return Math.max(1, Math.min(100000, Number.parseInt(param(params, "page"), 10) || 1));
 }
 
+// Jumlah baris per halaman dari ?page_size= (pilihan "per page" yang sama dengan tabel lain: 10/20/50/100).
+const PAGE_SIZES = [10, 20, 50, 100];
+function pageSizeParam(params: SearchParams) {
+  const size = Number.parseInt(param(params, "page_size"), 10);
+  return PAGE_SIZES.includes(size) ? size : 10;
+}
+
 function periodBounds(period: string) {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) return null;
   const [year, month] = period.split("-").map(Number);
@@ -132,14 +139,14 @@ export async function getOverview(params: SearchParams = {}) {
 export async function getRecords(kind: "feedback" | "reward", params: SearchParams) {
   const { supabase, access } = await getFeedbackContext();
   const b2EmployeeIds = await getB2EmployeeIds(supabase);
-  if (!b2EmployeeIds.length) return { records: [], count: 0, page: pageNumber(params), pageSize: kind === "reward" ? 10 : 5 };
+  if (!b2EmployeeIds.length) return { records: [], count: 0, page: pageNumber(params), pageSize: pageSizeParam(params) };
   const page = pageNumber(params);
   const bounds = periodBounds(param(params, "period"));
   const search = param(params, "search").trim().slice(0, 100);
   // The generated Supabase relation type becomes too large when both shaped selects are unioned.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let query: any;
-  const pageSize = kind === "reward" ? 10 : 5;
+  const pageSize = pageSizeParam(params);
   // Embedded filters normally leave unmatched parent rows in the result.
   // Only require a matching employee relation when actually searching.
   const searchFields = search ? feedbackFields.replace("d3_employee_feedback_employee_id_fkey(", "d3_employee_feedback_employee_id_fkey!inner(") : feedbackFields;
@@ -205,11 +212,11 @@ export async function getAudit(params: SearchParams) {
   const page = pageNumber(params);
   const bounds = periodBounds(param(params, "period"));
   let query = supabase.from("d3_feedback_reward_audit_log").select(auditFields, { count: "exact" }).order("created_at", { ascending: false }).order("id", { ascending: false });
-  if (!b2EmployeeIds.length) return { records: [], count: 0, page, pageSize: 10 };
+  if (!b2EmployeeIds.length) return { records: [], count: 0, page, pageSize: pageSizeParam(params) };
   query = query.in("target_employee_id", b2EmployeeIds);
   if (param(params, "module") === "FEEDBACK" || param(params, "module") === "REWARD") query = query.eq("entity_type", param(params, "module"));
   if (bounds) query = query.gte("created_at", `${bounds.start}T00:00:00+07:00`).lt("created_at", `${bounds.end}T00:00:00+07:00`);
-  const pageSize = 10;
+  const pageSize = pageSizeParam(params);
   const { data, error, count } = await query.range((page - 1) * pageSize, page * pageSize - 1).returns<AuditEntry[]>();
   if (error) queryError("audit", error);
   return { records: data ?? [], count: count ?? 0, page, pageSize };
