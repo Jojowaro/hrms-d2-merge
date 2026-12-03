@@ -24,6 +24,17 @@ const fallbackAccount: Account = {
   appRole: null,
 };
 
+// BUG-D3-030: each D3 section mounts its own header, so the account chip used
+// to show a skeleton again on every section change, after the page content had
+// already appeared. The last account is kept for the browser session and shown
+// right away, then refreshed in the background. AppShell clears it on the login
+// and register pages, so a different account never sees the previous name.
+let cachedAccount: Account | null = null;
+
+export function clearHeaderAccountCache() {
+  cachedAccount = null;
+}
+
 function roleLabel(role: AccountAccess["app_role"], t: ReturnType<typeof useLanguage>["t"]) {
   if (role === "HR") return "HR";
   if (role === "MANAGER") return t("manager");
@@ -35,7 +46,7 @@ export default function HeaderAccount() {
   const { t } = useLanguage();
   // null while the session is read, so the header shows a skeleton instead of a
   // placeholder name.
-  const [account, setAccount] = useState<Account | null>(null);
+  const [account, setAccount] = useState<Account | null>(() => cachedAccount);
 
   useEffect(() => {
     let isMounted = true;
@@ -71,9 +82,8 @@ export default function HeaderAccount() {
         .slice(0, 2)
         .toUpperCase() || fallbackAccount.initials;
 
-      if (isMounted) {
-        setAccount({ initials, name, appRole: accountAccess?.app_role ?? null });
-      }
+      cachedAccount = { initials, name, appRole: accountAccess?.app_role ?? null };
+      if (isMounted) setAccount(cachedAccount);
     }
 
     // A failed lookup falls back to the generic label instead of a skeleton that never ends.

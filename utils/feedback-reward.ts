@@ -3,6 +3,7 @@ import "server-only";
 import { cache } from "react";
 import { notFound, redirect } from "next/navigation";
 import { createClient } from "@/utils/supabase/server";
+import { currentD3EmployeeId } from "@/lib/d3-employee-id";
 import type { AuditEntry, EmployeeIdentity, Feedback, OrganizationAccess, Reward } from "@/types/feedback-reward";
 
 export type SearchParams = Record<string, string | string[] | undefined>;
@@ -23,27 +24,32 @@ export const getFeedbackContext = cache(async () => {
   const { data: { user }, error: userError } = await supabase.auth.getUser();
   if (userError || !user) redirect("/login");
 
-  const { data: access, error } = await supabase
-    .from("b2_register")
-    .select("app_role")
-    .eq("auth_user_id", user.id)
-    .eq("is_active", true)
-    .maybeSingle<OrganizationAccess>();
+  // BUG-D3-029: every list and the dashboard need the B2 employee filter, which
+  // used to start only after this lookup finished. Starting it here runs it
+  // alongside the role check, one database round trip less before the page can
+  // render. The result is cached for the request; an error is still thrown to
+  // whoever awaits it, the catch only keeps an unused rejection quiet.
+  getB2EmployeeIds(supabase).catch(() => undefined);
+
+  const [accessResult, employeeResult] = await Promise.all([
+    supabase.from("b2_register").select("app_role").eq("auth_user_id", user.id).eq("is_active", true).maybeSingle<OrganizationAccess>(),
+    currentD3EmployeeId(supabase, user.id),
+  ]);
+  const { data: access, error } = accessResult;
 
   if (error) queryError("access", error);
   if (!access || !roles.includes(access.app_role)) notFound();
 
-  const { data: legacyEmployeeId, error: legacyEmployeeError } = await supabase
-    .rpc("d3_current_legacy_employee_uuid");
+  const { data: d3EmployeeId, error: employeeIdError } = employeeResult;
 
-  if (legacyEmployeeError || !legacyEmployeeId) {
-    queryError("legacy employee compatibility", legacyEmployeeError ?? { message: "B2 account does not have a D3 operational record yet." });
+  if (employeeIdError || !d3EmployeeId) {
+    queryError("d3 employee mapping", employeeIdError ?? { message: "B2 account does not have a D3 operational record yet." });
   }
 
   return {
     supabase,
     user,
-    access: { ...access, employee_id: legacyEmployeeId },
+    access: { ...access, employee_id: d3EmployeeId },
     canCreate: access.app_role !== "EMPLOYEE",
   };
 });
@@ -70,14 +76,14 @@ function periodBounds(period: string) {
   return { start: `${period}-01`, end: month === 12 ? `${year + 1}-01-01` : `${year}-${String(month + 1).padStart(2, "0")}-01` };
 }
 
-async function getB2EmployeeIds(supabase: Awaited<ReturnType<typeof createClient>>) {
+const getB2EmployeeIds = cache(async (supabase: Awaited<ReturnType<typeof createClient>>) => {
   const { data, error } = await supabase
     .from("d3_b2_employee_sources")
     .select("employee_id")
     .returns<{ employee_id: string }[]>();
   if (error) queryError("B2 employee source filter", error);
   return [...new Set((data ?? []).map((source) => source.employee_id).filter(Boolean))];
-}
+});
 
 export async function getEmployeeOptions(): Promise<EmployeeIdentity[]> {
   const { supabase, access, canCreate } = await getFeedbackContext();
@@ -114,14 +120,15 @@ export async function getEmployeeOptions(): Promise<EmployeeIdentity[]> {
 export async function getOverview(params: SearchParams = {}) {
   const { supabase } = await getFeedbackContext();
   const b2EmployeeIds = await getB2EmployeeIds(supabase);
-  const pageSize = 3;
+  const feedbackPageSize = 10;
+  const rewardPageSize = 3;
   const feedbackPage = Math.max(1, Math.min(100000, Number.parseInt(param(params, "feedback_page"), 10) || 1));
   const rewardPage = Math.max(1, Math.min(100000, Number.parseInt(param(params, "reward_page"), 10) || 1));
   const emptyFollowUps = { NEW: 0, READ: 0, IN_PROGRESS: 0, SUBMITTED: 0 };
-  if (!b2EmployeeIds.length) return { feedback: [], rewards: [], feedbackCount: 0, rewardCount: 0, followUps: emptyFollowUps, feedbackPage, rewardPage, pageSize };
+  if (!b2EmployeeIds.length) return { feedback: [], rewards: [], feedbackCount: 0, rewardCount: 0, followUps: emptyFollowUps, feedbackPage, rewardPage, feedbackPageSize, rewardPageSize };
   const [feedback, rewards, newFeedback, readFeedback, inProgressFeedback, submittedRewards] = await Promise.all([
-    supabase.from("d3_employee_feedback").select(feedbackFields, { count: "exact" }).in("employee_id", b2EmployeeIds).order("date", { ascending: false }).order("id", { ascending: false }).range((feedbackPage - 1) * pageSize, feedbackPage * pageSize - 1).returns<Feedback[]>(),
-    supabase.from("d3_employee_rewards").select(rewardFields, { count: "exact" }).in("employee_id", b2EmployeeIds).order("date", { ascending: false }).order("id", { ascending: false }).range((rewardPage - 1) * pageSize, rewardPage * pageSize - 1).returns<Reward[]>(),
+    supabase.from("d3_employee_feedback").select(feedbackFields, { count: "exact" }).in("employee_id", b2EmployeeIds).order("date", { ascending: false }).order("id", { ascending: false }).range((feedbackPage - 1) * feedbackPageSize, feedbackPage * feedbackPageSize - 1).returns<Feedback[]>(),
+    supabase.from("d3_employee_rewards").select(rewardFields, { count: "exact" }).in("employee_id", b2EmployeeIds).order("date", { ascending: false }).order("id", { ascending: false }).range((rewardPage - 1) * rewardPageSize, rewardPage * rewardPageSize - 1).returns<Reward[]>(),
     supabase.from("d3_employee_feedback").select("id", { count: "exact", head: true }).in("employee_id", b2EmployeeIds).eq("follow_up_status", "NEW"),
     supabase.from("d3_employee_feedback").select("id", { count: "exact", head: true }).in("employee_id", b2EmployeeIds).eq("follow_up_status", "READ"),
     supabase.from("d3_employee_feedback").select("id", { count: "exact", head: true }).in("employee_id", b2EmployeeIds).eq("follow_up_status", "IN_PROGRESS"),
@@ -133,7 +140,7 @@ export async function getOverview(params: SearchParams = {}) {
     if (result.error) queryError("follow-up counts", result.error);
   }
   const followUps = { NEW: newFeedback.count ?? 0, READ: readFeedback.count ?? 0, IN_PROGRESS: inProgressFeedback.count ?? 0, SUBMITTED: submittedRewards.count ?? 0 };
-  return { feedback: feedback.data ?? [], rewards: rewards.data ?? [], feedbackCount: feedback.count ?? 0, rewardCount: rewards.count ?? 0, followUps, feedbackPage, rewardPage, pageSize };
+  return { feedback: feedback.data ?? [], rewards: rewards.data ?? [], feedbackCount: feedback.count ?? 0, rewardCount: rewards.count ?? 0, followUps, feedbackPage, rewardPage, feedbackPageSize, rewardPageSize };
 }
 
 export async function getRecords(kind: "feedback" | "reward", params: SearchParams) {
@@ -224,7 +231,18 @@ export async function getAudit(params: SearchParams) {
 
 export async function getNotifications() {
   const { supabase } = await getFeedbackContext();
-  const { data, error } = await supabase.from("d3_feedback_reward_notifications").select("id, entity_type, entity_id, event_type, message, read_at, created_at").order("created_at", { ascending: false }).limit(20);
-  if (error) queryError("notifications", error);
-  return data ?? [];
+  const [recent, unread] = await Promise.all([
+    supabase.from("d3_feedback_reward_notifications").select("id, entity_type, entity_id, event_type, message, read_at, created_at").order("created_at", { ascending: false }).limit(20),
+    supabase.from("d3_feedback_reward_notifications").select("id", { count: "exact", head: true }).is("read_at", null),
+  ]);
+  if (recent.error) queryError("notifications", recent.error);
+  if (unread.error) queryError("unread notifications", unread.error);
+  return { items: recent.data ?? [], unreadCount: unread.count ?? 0 };
+}
+
+export async function getUnreadNotificationCount() {
+  const { supabase } = await getFeedbackContext();
+  const { count, error } = await supabase.from("d3_feedback_reward_notifications").select("id", { count: "exact", head: true }).is("read_at", null);
+  if (error) queryError("unread notifications", error);
+  return count ?? 0;
 }

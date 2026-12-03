@@ -9,6 +9,37 @@
 import { Candidate, CandidateWithJob, AuditLog, CandidateStatus, JobPost } from '../types/candidate';
 import { mapStatusToStage } from '../types/kanban';
 import type { InterviewDetails } from './emailService';
+import { getPrisma } from '@/lib/neon/prisma';
+import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { putObject } from '@/lib/neon/storage';
+
+export function getDatabaseUrl(): string {
+  const url = process.env.DATABASE_URL;
+  if (!url) {
+    throw new Error('[Squad D2] DATABASE_URL is not defined in environment variables.');
+  }
+  return url;
+}
+
+function normalizePrismaRows<T extends Record<string, unknown>>(rows: T[]): T[] {
+  return rows.map((row) => {
+    const normalized: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(row)) {
+      normalized[key] = typeof value === 'bigint' ? value.toString() : value;
+    }
+    return normalized as T;
+  });
+}
+
+export function getNeonSql() {
+  const prisma = getPrisma();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return async function prismaSql(strings: TemplateStringsArray, ...values: unknown[]): Promise<any[]> {
+    const rows = await prisma.$queryRaw<Record<string, unknown>[]>(strings, ...values);
+    return normalizePrismaRows(rows);
+  };
+}
 
 export function getSupabaseUrl(): string {
   return (
@@ -22,7 +53,6 @@ export function getSupabaseKey(): string {
   return (
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
     process.env.SUPABASE_ANON_KEY ||
     ''
   );
@@ -48,60 +78,140 @@ interface DbInsertResult<T> {
 }
 
 /**
- * Upload applicant resume PDF to Supabase Storage bucket (Private) (TR-05, TR-06)
+ * Neon Object Storage S3 Client (Branch-aware S3-compatible Blob Storage)
+ */
+export function hasNeonObjectStorage() {
+  return [process.env.AWS_ENDPOINT_URL_S3, process.env.AWS_ACCESS_KEY_ID, process.env.AWS_SECRET_ACCESS_KEY]
+    .some((value) => Boolean(value?.trim()));
+}
+
+export function getNeonS3Client(): S3Client {
+  const endpoint = (process.env.AWS_ENDPOINT_URL_S3 || '').trim();
+  const accessKeyId = (process.env.AWS_ACCESS_KEY_ID || '').trim();
+  const secretAccessKey = (process.env.AWS_SECRET_ACCESS_KEY || '').trim();
+  const region = (process.env.AWS_REGION || 'ap-southeast-1').trim();
+
+  if (
+    !endpoint ||
+    endpoint.includes('br-xxx') ||
+    !accessKeyId ||
+    accessKeyId.endsWith('...') ||
+    !secretAccessKey ||
+    secretAccessKey.endsWith('...')
+  ) {
+    throw new Error(
+      'Kredensial Neon Object Storage pada environment variables (.env.local / Vercel) belum diisi atau masih menggunakan nilai placeholder (br-xxx / nak_live_... / ...). Silakan isi AWS_ENDPOINT_URL_S3, AWS_ACCESS_KEY_ID, dan AWS_SECRET_ACCESS_KEY asli dari Neon Console (tab Object Storage).'
+    );
+  }
+
+  return new S3Client({
+    region,
+    endpoint,
+    credentials: {
+      accessKeyId,
+      secretAccessKey,
+    },
+    forcePathStyle: true, // Strictly required for Neon Object Storage
+    requestChecksumCalculation: 'WHEN_REQUIRED', // Required for AWS SDK v3 compatibility with Neon Object Storage
+  });
+}
+
+export function getNeonStorageBucket(): string {
+  return (process.env.NEON_STORAGE_BUCKET || 'd2-applicant-resumes').trim();
+}
+
+export function getNeonCertificateBucket(): string {
+  return (process.env.NEON_STORAGE_BUCKET_CERTIFICATES || 'd2-certificates').trim();
+}
+
+/**
+ * Generate Presigned Download URL or Stream for an object from Neon Object Storage
+ */
+export async function getNeonStorageDownloadUrl(filePath: string, expiresIn = 3600): Promise<string | null> {
+  try {
+    const s3 = getNeonS3Client();
+    const defaultBucket = getNeonStorageBucket();
+    const certBucket = getNeonCertificateBucket();
+    let bucket = filePath.startsWith('certificates/') ? certBucket : defaultBucket;
+    let key = filePath;
+
+    if (filePath.includes('/')) {
+      const parts = filePath.split('/');
+      if (
+        parts[0] === defaultBucket ||
+        parts[0] === certBucket ||
+        parts[0] === 'd2-applicant-resumes' ||
+        parts[0] === 'd2-certificates' ||
+        parts[0] === 'd2_certificates'
+      ) {
+        bucket = parts[0];
+        key = parts.slice(1).join('/');
+      }
+    }
+
+    const command = new GetObjectCommand({
+      Bucket: bucket,
+      Key: key,
+    });
+
+    return await getSignedUrl(s3, command, { expiresIn });
+  } catch (err) {
+    console.warn('[Squad D2 Neon Storage] Failed to generate presigned URL:', err);
+    return null;
+  }
+}
+
+/**
+ * Upload applicant resume PDF to Neon Object Storage (S3-compatible) (TR-05, TR-06)
  */
 export async function uploadApplicantCv(
   fileName: string,
   fileBuffer: ArrayBuffer | Uint8Array,
   contentType = 'application/pdf'
 ): Promise<StorageUploadResult> {
-  const supabaseUrl = getSupabaseUrl().replace(/\/$/, '');
-  const supabaseKey = getSupabaseKey();
-  const bucketName = getBucketName();
-
-  const endpoint = `${supabaseUrl}/storage/v1/object/${bucketName}/${fileName}`;
-
+  // --- Neon Object Storage Implementation ---
   try {
     const startTime = Date.now();
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${supabaseKey}`,
-        'apikey': supabaseKey,
-        'Content-Type': contentType,
-        'x-upsert': 'true',
-      },
-      body: fileBuffer as unknown as BodyInit,
-    });
+    const bucket = getNeonStorageBucket();
+    const buffer = new Uint8Array(fileBuffer);
+    if (!hasNeonObjectStorage()) {
+      const result = await putObject(bucket, fileName, buffer.buffer, contentType, false);
+      return result.ok
+        ? { data: { path: result.key }, error: null }
+        : { data: null, error: { message: result.message, statusCode: result.status } };
+    }
+
+    await getNeonS3Client().send(
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: fileName,
+        Body: buffer,
+        ContentType: contentType,
+      })
+    );
 
     const elapsed = Date.now() - startTime;
     if (elapsed > 500) {
       console.warn(`[TR-D2-002 TR-05] CV Upload took ${elapsed}ms, exceeding 500ms target.`);
     }
 
-    if (!response.ok) {
-      const errorText = await response.text();
-      return {
-        data: null,
-        error: { message: `Storage upload failed (${response.status}): ${errorText}`, statusCode: response.status },
-      };
-    }
-
     return {
-      data: { path: `${bucketName}/${fileName}` },
+      data: { path: `${bucket}/${fileName}` },
       error: null,
     };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
+    console.error('[Squad D2 Neon Storage] CV Upload error:', message);
     return {
       data: null,
-      error: { message: `Storage network error: ${message}` },
+      error: { message: `Neon Object Storage upload failed: ${message}` },
     };
   }
+
 }
 
 /**
- * Upload Applicant Certificate PDF to Supabase Storage bucket 'd2_certificates'
+ * Upload Applicant Certificate PDF to Neon Object Storage (formerly Supabase Storage bucket 'd2_certificates')
  * (Optional document, max 5 MB, PDF)
  */
 export async function uploadApplicantCertificate(
@@ -109,49 +219,45 @@ export async function uploadApplicantCertificate(
   fileBuffer: ArrayBuffer | Uint8Array,
   contentType = 'application/pdf'
 ): Promise<StorageUploadResult> {
-  const supabaseUrl = getSupabaseUrl().replace(/\/$/, '');
-  const supabaseKey = getSupabaseKey();
-  const bucketName = 'd2_certificates';
-
-  const endpoint = `${supabaseUrl}/storage/v1/object/${bucketName}/${fileName}`;
-
+  // --- Neon Object Storage Implementation ---
   try {
     const startTime = Date.now();
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${supabaseKey}`,
-        'apikey': supabaseKey,
-        'Content-Type': contentType,
-        'x-upsert': 'true',
-      },
-      body: fileBuffer as unknown as BodyInit,
-    });
+    const bucket = getNeonCertificateBucket();
+    const buffer = new Uint8Array(fileBuffer);
+    if (!hasNeonObjectStorage()) {
+      const result = await putObject(bucket, fileName, buffer.buffer, contentType, false);
+      return result.ok
+        ? { data: { path: result.key }, error: null }
+        : { data: null, error: { message: result.message, statusCode: result.status } };
+    }
+
+    await getNeonS3Client().send(
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: fileName,
+        Body: buffer,
+        ContentType: contentType,
+      })
+    );
 
     const elapsed = Date.now() - startTime;
     if (elapsed > 500) {
       console.warn(`[TR-D2-002] Certificate Upload took ${elapsed}ms.`);
     }
 
-    if (!response.ok) {
-      const errorText = await response.text();
-      return {
-        data: null,
-        error: { message: `Storage upload certificate failed (${response.status}): ${errorText}`, statusCode: response.status },
-      };
-    }
-
     return {
-      data: { path: `${bucketName}/${fileName}` },
+      data: { path: `${bucket}/${fileName}` },
       error: null,
     };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
+    console.error('[Squad D2 Neon Storage] Certificate Upload error:', message);
     return {
       data: null,
-      error: { message: `Storage certificate network error: ${message}` },
+      error: { message: `Neon Object Storage certificate upload failed: ${message}` },
     };
   }
+
 }
 
 /**
@@ -166,45 +272,30 @@ export async function ensureJobPostInD2(_jobId?: string): Promise<void> {
  */
 export async function getActiveJobPostId(preferredJobId?: string): Promise<string> {
   const fallbackJobId = 'b1333b20-de39-4e9c-a768-59bbf9a8e94f';
-  const baseUrl = getSupabaseUrl().replace(/\/$/, '');
-  const supabaseKey = getSupabaseKey();
+  const sql = getNeonSql();
 
   try {
-    // If a specific jobId was provided, verify it is active in d1_job_positions
     if (preferredJobId) {
-      const verifyUrl = `${baseUrl}/rest/v1/d1_job_positions?id=eq.${encodeURIComponent(preferredJobId)}&status_posisi=ilike.Active&select=id`;
-      const verifyRes = await fetch(verifyUrl, {
-        headers: {
-          'Authorization': `Bearer ${supabaseKey}`,
-          'apikey': supabaseKey,
-        },
-      });
-
-      if (verifyRes.ok) {
-        const matches: Array<{ id: string }> = await verifyRes.json();
-        if (matches.length > 0) {
-          return matches[0].id;
-        }
+      const matches = await sql`
+        SELECT id FROM d1_job_positions
+        WHERE id = ${preferredJobId} AND status_posisi ILIKE 'Active'
+        LIMIT 1
+      `;
+      if (matches.length > 0) {
+        return matches[0].id;
       }
     }
 
-    // Otherwise find the first available active job position from d1_job_positions
-    const queryUrl = `${baseUrl}/rest/v1/d1_job_positions?status_posisi=ilike.Active&select=id&limit=1`;
-    const res = await fetch(queryUrl, {
-      headers: {
-        'Authorization': `Bearer ${supabaseKey}`,
-        'apikey': supabaseKey,
-      },
-    });
-
-    if (res.ok) {
-      const rows: Array<{ id: string }> = await res.json();
-      if (rows && rows.length > 0) {
-        return rows[0].id;
-      }
+    const rows = await sql`
+      SELECT id FROM d1_job_positions
+      WHERE status_posisi ILIKE 'Active'
+      LIMIT 1
+    `;
+    if (rows.length > 0) {
+      return rows[0].id;
     }
   } catch (err) {
-    console.warn('[Squad D2 Supabase] Job position lookup error, using default active pool ID:', err);
+    console.warn('[Squad D2 Neon] Job position lookup error, using default active pool ID:', err);
   }
 
   return fallbackJobId;
@@ -214,45 +305,30 @@ import { DEFAULT_ACTIVE_JOB_POSTS } from '../constants/jobs';
 export { DEFAULT_ACTIVE_JOB_POSTS };
 
 /**
- * Fetch list of active job positions from Supabase d1_job_positions table in real-time
+ * Fetch list of active job positions from Neon d1_job_positions table in real-time
  */
 export async function getActiveJobPosts(): Promise<JobPost[]> {
-  const baseUrl = getSupabaseUrl().replace(/\/$/, '');
-  const supabaseKey = getSupabaseKey();
+  const sql = getNeonSql();
 
   try {
     // 1. Query active positions from d1_job_positions table
-    let url = `${baseUrl}/rest/v1/d1_job_positions?status_posisi=ilike.Active&select=*&order=nama_posisi.asc`;
-    let res = await fetch(url, {
-      headers: {
-        'Authorization': `Bearer ${supabaseKey}`,
-        'apikey': supabaseKey,
-      },
-      cache: 'no-store',
-    });
-
-    let data: any[] = [];
-    if (res.ok) {
-      data = await res.json();
-    }
+    let data = await sql`
+      SELECT * FROM d1_job_positions
+      WHERE status_posisi ILIKE 'Active'
+      ORDER BY nama_posisi ASC
+    `;
 
     // 2. If no explicit 'Active' rows found, load all non-deleted positions
     if (!data || data.length === 0) {
-      const fallbackUrl = `${baseUrl}/rest/v1/d1_job_positions?status_posisi=neq.Deleted&select=*&order=nama_posisi.asc`;
-      const fallbackRes = await fetch(fallbackUrl, {
-        headers: {
-          'Authorization': `Bearer ${supabaseKey}`,
-          'apikey': supabaseKey,
-        },
-        cache: 'no-store',
-      });
-      if (fallbackRes.ok) {
-        data = await fallbackRes.json();
-      }
+      data = await sql`
+        SELECT * FROM d1_job_positions
+        WHERE status_posisi NOT ILIKE 'Deleted'
+        ORDER BY nama_posisi ASC
+      `;
     }
 
     if (data && data.length > 0) {
-      const mapped: JobPost[] = data.map((item) => ({
+      const mapped: JobPost[] = data.map((item: any) => ({
         id: item.id,
         title: item.nama_posisi,
         department: item.departemen || 'PT Andima Transportindo',
@@ -288,7 +364,7 @@ export async function getActiveJobPosts(): Promise<JobPost[]> {
       return mapped;
     }
   } catch (err) {
-    console.warn('[Squad D2 Supabase] Failed to fetch active job positions from d1_job_positions, using fallback list:', err);
+    console.warn('[Squad D2 Neon] Failed to fetch active job positions from d1_job_positions, using fallback list:', err);
   }
 
   return DEFAULT_ACTIVE_JOB_POSTS;
@@ -298,47 +374,40 @@ export async function getActiveJobPosts(): Promise<JobPost[]> {
  * Fetch a single job position by ID from d1_job_positions table
  */
 export async function getJobPostById(id: string): Promise<JobPost | null> {
-  const baseUrl = getSupabaseUrl().replace(/\/$/, '');
-  const supabaseKey = getSupabaseKey();
+  const sql = getNeonSql();
 
   try {
-    const url = `${baseUrl}/rest/v1/d1_job_positions?id=eq.${encodeURIComponent(id)}&select=*`;
-    const res = await fetch(url, {
-      headers: {
-        'Authorization': `Bearer ${supabaseKey}`,
-        'apikey': supabaseKey,
-      },
-      cache: 'no-store',
-    });
+    const rows = await sql`
+      SELECT * FROM d1_job_positions
+      WHERE id = ${id}
+      LIMIT 1
+    `;
 
-    if (res.ok) {
-      const rows: any[] = await res.json();
-      if (rows.length > 0) {
-        const item = rows[0];
-        const job: JobPost = {
-          id: item.id,
-          title: item.nama_posisi,
-          department: item.departemen || 'PT Andima Transportindo',
-          status: (item.status_posisi || 'active').toLowerCase() === 'active' ? 'active' : 'inactive',
-          created_at: item.created_at,
-          description:
-            item.deskripsi_posisi ||
-            'Bergabunglah bersama tim profesional PT Andima Transportindo.',
-          tags: [
-            item.job_code,
-            item.departemen,
-            item.location || 'HQ - Menara MTH',
-            'Full Time',
-            'On-site',
-          ].filter(Boolean),
-          location: item.location || 'HQ - Menara MTH',
-        };
+    if (rows.length > 0) {
+      const item: any = rows[0];
+      const job: JobPost = {
+        id: item.id,
+        title: item.nama_posisi,
+        department: item.departemen || 'PT Andima Transportindo',
+        status: (item.status_posisi || 'active').toLowerCase() === 'active' ? 'active' : 'inactive',
+        created_at: item.created_at,
+        description:
+          item.deskripsi_posisi ||
+          'Bergabunglah bersama tim profesional PT Andima Transportindo.',
+        tags: [
+          item.job_code,
+          item.departemen,
+          item.location || 'HQ - Menara MTH',
+          'Full Time',
+          'On-site',
+        ].filter(Boolean),
+        location: item.location || 'HQ - Menara MTH',
+      };
 
-        return job;
-      }
+      return job;
     }
   } catch (err) {
-    console.warn('[Squad D2 Supabase] Failed to fetch job position by ID from d1_job_positions:', err);
+    console.warn('[Squad D2 Neon] Failed to fetch job position by ID from d1_job_positions:', err);
   }
 
   const allPosts = await getActiveJobPosts();
@@ -346,20 +415,18 @@ export async function getJobPostById(id: string): Promise<JobPost | null> {
 }
 
 /**
- * Insert candidate record into d2_candidates table in Supabase (FR-01.6, TR-01, TR-02)
+ * Insert candidate record into d2_candidates table in Neon DB (FR-01.6, TR-01, TR-02)
  */
 export async function insertCandidate(
   payload: Omit<Candidate, 'id' | 'created_at' | 'updated_at'>
 ): Promise<DbInsertResult<Candidate>> {
-  const baseUrl = getSupabaseUrl().replace(/\/$/, '');
-  const supabaseKey = getSupabaseKey();
-  const endpoint = `${baseUrl}/rest/v1/d2_candidates`;
+  const sql = getNeonSql();
 
   try {
-    // Prepare safe payload conforming to d2_candidates schema
     const safePayload: Record<string, any> = {
       job_id: payload.job_id,
       full_name: payload.full_name,
+      gender: payload.gender || null,
       nik: payload.nik || null,
       email: payload.email,
       phone_number: payload.phone_number || null,
@@ -370,9 +437,9 @@ export async function insertCandidate(
       application_count: payload.application_count || 1,
     };
 
-    // Preserve skills, certificate, social media, and portfolio info in metadata
     let metadataReason = payload.rejection_reason || '';
     const parts: string[] = [];
+    if (payload.gender) parts.push(`Gender: ${payload.gender}`);
     if (payload.skills) parts.push(`Skill: ${payload.skills}`);
     if (payload.certificate_file_path) parts.push(`Certificate: ${payload.certificate_file_path}`);
     if (payload.social_media) parts.push(`SocialMedia: ${payload.social_media}`);
@@ -386,34 +453,70 @@ export async function insertCandidate(
     }
 
     const startTime = Date.now();
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${supabaseKey}`,
-        'apikey': supabaseKey,
-        'Content-Type': 'application/json',
-        'Prefer': 'return=representation',
-      },
-      body: JSON.stringify(safePayload),
-    });
+    let insertedRows: any[];
+    try {
+      insertedRows = await sql`
+        INSERT INTO d2_candidates (
+          job_id, full_name, gender, nik, email, phone_number,
+          registration_way, cv_file_path, certificate_file_path,
+          stage, status, application_count, rejection_reason
+        ) VALUES (
+          ${safePayload.job_id},
+          ${safePayload.full_name},
+          ${safePayload.gender},
+          ${safePayload.nik},
+          ${safePayload.email},
+          ${safePayload.phone_number},
+          ${safePayload.registration_way},
+          ${safePayload.cv_file_path},
+          ${payload.certificate_file_path || null},
+          ${safePayload.stage},
+          ${safePayload.status},
+          ${safePayload.application_count},
+          ${safePayload.rejection_reason || null}
+        )
+        RETURNING *
+      `;
+    } catch (insertErr: unknown) {
+      // Fallback if the gender column has not been added to Neon DB yet
+      const errMsg = insertErr instanceof Error ? insertErr.message : String(insertErr);
+      if (errMsg.toLowerCase().includes('gender')) {
+        console.warn('[Squad D2 Neon] Column "gender" not found on d2_candidates yet; falling back to insert without gender column.');
+        insertedRows = await sql`
+          INSERT INTO d2_candidates (
+            job_id, full_name, nik, email, phone_number,
+            registration_way, cv_file_path, certificate_file_path,
+            stage, status, application_count, rejection_reason
+          ) VALUES (
+            ${safePayload.job_id},
+            ${safePayload.full_name},
+            ${safePayload.nik},
+            ${safePayload.email},
+            ${safePayload.phone_number},
+            ${safePayload.registration_way},
+            ${safePayload.cv_file_path},
+            ${payload.certificate_file_path || null},
+            ${safePayload.stage},
+            ${safePayload.status},
+            ${safePayload.application_count},
+            ${safePayload.rejection_reason || null}
+          )
+          RETURNING *
+        `;
+      } else {
+        throw insertErr;
+      }
+    }
 
     const elapsed = Date.now() - startTime;
     if (elapsed > 500) {
       console.warn(`[TR-D2-002 TR-05] Database insert took ${elapsed}ms, exceeding 500ms target.`);
     }
 
-    if (!response.ok) {
-      const errorData = await response.text();
-      return {
-        data: null,
-        error: { message: `Database insert failed (${response.status}): ${errorData}` },
-      };
-    }
-
-    const insertedRows: Candidate[] = await response.json();
     const candidateData: Candidate | null = insertedRows[0]
       ? {
-          ...insertedRows[0],
+          ...(insertedRows[0] as unknown as Candidate),
+          gender: (insertedRows[0] as any).gender ?? payload.gender ?? null,
           skills: payload.skills || null,
           certificate_file_path: payload.certificate_file_path || null,
           social_media: payload.social_media || null,
@@ -432,96 +535,46 @@ export async function insertCandidate(
       error: { message: `Database connection error: ${message}` },
     };
   }
+
 }
 
 /**
  * Fetch all candidates with linked job position titles for Kanban board (FR-D2-002, TR-01, TR-06 < 200ms)
  */
 export async function getCandidatesWithJobs(): Promise<CandidateWithJob[]> {
-  const baseUrl = getSupabaseUrl().replace(/\/$/, '');
-  const supabaseKey = getSupabaseKey();
+  const sql = getNeonSql();
   const startTime = Date.now();
 
   try {
-    // 1. Fetch candidates from d2_candidates
-    const candUrl = `${baseUrl}/rest/v1/d2_candidates?select=*&order=created_at.desc`;
-    const candPromise = fetch(candUrl, {
-      method: 'GET',
-      headers: {
-        'Authorization': `Bearer ${supabaseKey}`,
-        'apikey': supabaseKey,
-        'Content-Type': 'application/json',
-      },
-      cache: 'no-store',
-    });
-
-    // 2. Fetch master job positions from d1_job_positions
-    const posUrl = `${baseUrl}/rest/v1/d1_job_positions?select=id,nama_posisi,departemen`;
-    const posPromise = fetch(posUrl, {
-      headers: {
-        'Authorization': `Bearer ${supabaseKey}`,
-        'apikey': supabaseKey,
-      },
-      cache: 'no-store',
-    });
-
-    // 3. Fetch evaluated candidate IDs from d2_fit_proper_evaluations
-    const evalUrl = `${baseUrl}/rest/v1/d2_fit_proper_evaluations?select=candidate_id`;
-    const evalPromise = fetch(evalUrl, {
-      headers: {
-        'Authorization': `Bearer ${supabaseKey}`,
-        'apikey': supabaseKey,
-      },
-      cache: 'no-store',
-    }).catch(() => null);
-
-    // 4. Fetch application history to capture cumulative application rounds (FR-D2-005)
-    const histUrl = `${baseUrl}/rest/v1/d2_application_history?is_deleted=eq.false&select=candidate_id,email,nik,full_name,application_round`;
-    const histPromise = fetch(histUrl, {
-      headers: {
-        'Authorization': `Bearer ${supabaseKey}`,
-        'apikey': supabaseKey,
-      },
-      cache: 'no-store',
-    }).catch(() => null);
-
-    const [candRes, posRes, evalRes, histRes] = await Promise.all([candPromise, posPromise, evalPromise, histPromise]);
+    // 1. Fetch candidates, job positions, evaluations, and application history concurrently via Neon SQL
+    const [candRows, posRows, evalRows, histRows] = await Promise.all([
+      sql`SELECT * FROM d2_candidates ORDER BY created_at DESC`,
+      sql`SELECT id, nama_posisi, departemen FROM d1_job_positions`,
+      sql`SELECT candidate_id FROM d2_fit_proper_evaluations`.catch(() => []),
+      sql`SELECT candidate_id, email, nik, full_name, application_round FROM d2_application_history WHERE is_deleted = false`.catch(() => []),
+    ]);
 
     const elapsed = Date.now() - startTime;
     if (elapsed > 200) {
       console.warn(`[TR-D2-002 TR-06] Query candidates took ${elapsed}ms, target < 200ms.`);
     }
 
-    if (!candRes.ok) {
-      const errorText = await candRes.text();
-      console.error('[Squad D2 Supabase] Failed to fetch candidates:', errorText);
-      return [];
-    }
-
-    const candRows: any[] = await candRes.json();
-    let posMap = new Map<string, { nama_posisi: string; departemen: string }>();
-
-    if (posRes.ok) {
-      const posRows: any[] = await posRes.json();
-      if (Array.isArray(posRows)) {
-        posRows.forEach((p) => {
-          posMap.set(p.id, { nama_posisi: p.nama_posisi, departemen: p.departemen });
-        });
-      }
+    const posMap = new Map<string, { nama_posisi: string; departemen: string }>();
+    if (Array.isArray(posRows)) {
+      posRows.forEach((p: any) => {
+        posMap.set(p.id, { nama_posisi: p.nama_posisi, departemen: p.departemen });
+      });
     }
 
     const evaluatedSet = new Set<string>();
-    if (evalRes && evalRes.ok) {
-      const evalRows: any[] = await evalRes.json().catch(() => []);
-      if (Array.isArray(evalRows)) {
-        evalRows.forEach((r) => {
-          if (r.candidate_id) evaluatedSet.add(r.candidate_id);
-        });
-      }
+    if (Array.isArray(evalRows)) {
+      evalRows.forEach((r: any) => {
+        if (r.candidate_id) evaluatedSet.add(r.candidate_id);
+      });
     }
 
     // Filter active valid candidates (excluding soft-deleted)
-    const validCandRows = candRows.filter(
+    const validCandRows = (candRows as any[]).filter(
       (row) => row.is_deleted !== true && row.stage !== 'deleted' && row.status !== 'deleted' && !row.rejection_reason?.startsWith('__SOFT_DELETED__')
     );
 
@@ -551,96 +604,99 @@ export async function getCandidatesWithJobs(): Promise<CandidateWithJob[]> {
       }
     });
 
-    if (histRes && histRes.ok) {
-      const histRows = await histRes.json().catch(() => []);
-      if (Array.isArray(histRows)) {
-        histRows.forEach((h: any) => {
-          const em = (h.email || '').toLowerCase().trim();
-          const nk = (h.nik ? String(h.nik).trim() : '');
-          const nm = (h.full_name || '').toLowerCase().trim();
-          const round = typeof h.application_round === 'number' ? h.application_round : 1;
+    if (Array.isArray(histRows)) {
+      histRows.forEach((h: any) => {
+        const em = (h.email || '').toLowerCase().trim();
+        const nk = (h.nik ? String(h.nik).trim() : '');
+        const nm = (h.full_name || '').toLowerCase().trim();
+        const round = typeof h.application_round === 'number' ? h.application_round : 1;
 
-          if (em) {
-            maxRoundMap.set(`email:${em}`, Math.max(maxRoundMap.get(`email:${em}`) || 1, round));
-          }
-          if (nk) {
-            maxRoundMap.set(`nik:${nk}`, Math.max(maxRoundMap.get(`nik:${nk}`) || 1, round));
-          }
-          if (nm) {
-            maxRoundMap.set(`name:${nm}`, Math.max(maxRoundMap.get(`name:${nm}`) || 1, round));
-          }
-        });
-      }
+        if (em) {
+          maxRoundMap.set(`email:${em}`, Math.max(maxRoundMap.get(`email:${em}`) || 1, round));
+        }
+        if (nk) {
+          maxRoundMap.set(`nik:${nk}`, Math.max(maxRoundMap.get(`nik:${nk}`) || 1, round));
+        }
+        if (nm) {
+          maxRoundMap.set(`name:${nm}`, Math.max(maxRoundMap.get(`name:${nm}`) || 1, round));
+        }
+      });
     }
 
     return validCandRows.map((row) => {
-        const d1Pos = posMap.get(row.job_id);
-        const title = d1Pos?.nama_posisi || 'Unknown Position';
-        const department = d1Pos?.departemen || 'Operations';
-        const em = (row.email || '').toLowerCase().trim();
-        const nk = (row.nik || '').trim();
-        const nm = (row.full_name || '').toLowerCase().trim();
+      const d1Pos = posMap.get(row.job_id);
+      const title = d1Pos?.nama_posisi || 'Unknown Position';
+      const department = d1Pos?.departemen || 'Operations';
+      const em = (row.email || '').toLowerCase().trim();
+      const nk = (row.nik || '').trim();
+      const nm = (row.full_name || '').toLowerCase().trim();
 
-        const parallelCount = Math.max(
-          emailCounts.get(em) || 1,
-          nikCounts.get(nk) || 1,
-          nameCounts.get(nm) || 1
-        );
+      const parallelCount = Math.max(
+        emailCounts.get(em) || 1,
+        nikCounts.get(nk) || 1,
+        nameCounts.get(nm) || 1
+      );
 
-        // Real-time cumulative application count: highest recorded round or distinct application count
-        const rowRound = typeof row.application_count === 'number' ? row.application_count : 1;
-        const realTimeAppCount = Math.max(
-          rowRound,
-          parallelCount,
-          em ? (maxRoundMap.get(`email:${em}`) || 1) : 1,
-          nk ? (maxRoundMap.get(`nik:${nk}`) || 1) : 1,
-          nm ? (maxRoundMap.get(`name:${nm}`) || 1) : 1
-        );
+      // Real-time cumulative application count: highest recorded round or distinct application count
+      const rowRound = typeof row.application_count === 'number' ? row.application_count : 1;
+      const realTimeAppCount = Math.max(
+        rowRound,
+        parallelCount,
+        em ? (maxRoundMap.get(`email:${em}`) || 1) : 1,
+        nk ? (maxRoundMap.get(`nik:${nk}`) || 1) : 1,
+        nm ? (maxRoundMap.get(`name:${nm}`) || 1) : 1
+      );
 
-        // Extract skills, certificate, social_media, and portfolio_url from metadata if not directly in column
-        let extractedSkills = row.skills || null;
-        let extractedCert = row.certificate_file_path || null;
-        let extractedSocial = row.social_media || null;
-        let extractedPortfolio = row.portfolio_url || null;
+      // Extract gender, skills, certificate, social_media, and portfolio_url from metadata if not directly in column
+      let extractedGender = row.gender || null;
+      let extractedSkills = row.skills || null;
+      let extractedCert = row.certificate_file_path || null;
+      let extractedSocial = row.social_media || null;
+      let extractedPortfolio = row.portfolio_url || null;
 
-        if (row.rejection_reason) {
-          const metaParts = String(row.rejection_reason).split(' | ');
-          for (const p of metaParts) {
-            if (p.startsWith('Skill: ') && !extractedSkills) {
-              extractedSkills = p.replace('Skill: ', '').trim();
-            }
-            if (p.startsWith('Certificate: ') && !extractedCert) {
-              extractedCert = p.replace('Certificate: ', '').trim();
-            }
-            if (p.startsWith('SocialMedia: ') && !extractedSocial) {
-              extractedSocial = p.replace('SocialMedia: ', '').trim();
-            }
-            if (p.startsWith('Portfolio: ') && !extractedPortfolio) {
-              extractedPortfolio = p.replace('Portfolio: ', '').trim();
-            }
+      if (row.rejection_reason) {
+        const metaParts = String(row.rejection_reason).split(' | ');
+        for (const p of metaParts) {
+          if (p.startsWith('Gender: ') && !extractedGender) {
+            extractedGender = p.replace('Gender: ', '').trim();
+          }
+          if (p.startsWith('Skill: ') && !extractedSkills) {
+            extractedSkills = p.replace('Skill: ', '').trim();
+          }
+          if (p.startsWith('Certificate: ') && !extractedCert) {
+            extractedCert = p.replace('Certificate: ', '').trim();
+          }
+          if (p.startsWith('SocialMedia: ') && !extractedSocial) {
+            extractedSocial = p.replace('SocialMedia: ', '').trim();
+          }
+          if (p.startsWith('Portfolio: ') && !extractedPortfolio) {
+            extractedPortfolio = p.replace('Portfolio: ', '').trim();
           }
         }
+      }
 
-        return {
-          ...row,
-          skills: extractedSkills,
-          certificate_file_path: extractedCert,
-          social_media: extractedSocial,
-          portfolio_url: extractedPortfolio,
-          job_title: title,
-          skills_tagged: evaluatedSet.has(row.id),
-          application_count: realTimeAppCount,
-          parallel_applications_count: parallelCount,
-          employee_user_id: row.employee_user_id || row.employee_id || null,
-          initial_level: row.initial_level || row.employee_tier || null,
-          rejected_at_stage: row.rejected_at_stage || null,
-          is_deleted: row.is_deleted || false,
-        };
-      });
+      return {
+        ...row,
+        gender: extractedGender,
+        skills: extractedSkills,
+        certificate_file_path: extractedCert,
+        social_media: extractedSocial,
+        portfolio_url: extractedPortfolio,
+        job_title: title,
+        skills_tagged: evaluatedSet.has(row.id),
+        application_count: realTimeAppCount,
+        parallel_applications_count: parallelCount,
+        employee_user_id: row.employee_user_id || row.employee_id || null,
+        initial_level: row.initial_level || row.employee_tier || null,
+        rejected_at_stage: row.rejected_at_stage || null,
+        is_deleted: row.is_deleted || false,
+      };
+    });
   } catch (err) {
-    console.error('[Squad D2 Supabase] Network exception fetching candidates:', err);
+    console.error('[Squad D2 Neon] Network exception fetching candidates:', err);
     return [];
   }
+
 }
 
 /**
@@ -649,8 +705,8 @@ export async function getCandidatesWithJobs(): Promise<CandidateWithJob[]> {
  */
 export async function generateAntiRedundantEmployeeId(
   tier: string,
-  baseUrl: string,
-  supabaseKey: string
+  baseUrl?: string,
+  supabaseKey?: string
 ): Promise<string> {
   const year = new Date().getFullYear();
   let prefix = 'TRN';
@@ -658,26 +714,19 @@ export async function generateAntiRedundantEmployeeId(
   if (tier === 'probation' || tier === 'probationary_staff') prefix = 'PRB';
   if (tier === 'permanent' || tier === 'contract' || tier === 'contract_permanent') prefix = 'EMP';
 
+  const sql = getNeonSql();
+
   for (let attempt = 0; attempt < 10; attempt++) {
     // Generate a 4-digit unique sequence/random number to minimize initial collisions
     const randomSuffix = Math.floor(1000 + Math.random() * 9000);
     const candidateEmployeeId = `ANDIMA-${year}-${prefix}-${randomSuffix}`;
 
     try {
-      // Pengecekan anti-redundansi terhadap tabel d2_candidates dan d2_application_history
-      const [checkCandRes, checkHistRes] = await Promise.all([
-        fetch(`${baseUrl}/rest/v1/d2_candidates?employee_id=eq.${encodeURIComponent(candidateEmployeeId)}&select=id`, {
-          headers: { Authorization: `Bearer ${supabaseKey}`, apikey: supabaseKey },
-          cache: 'no-store',
-        }),
-        fetch(`${baseUrl}/rest/v1/d2_application_history?generated_user_id=eq.${encodeURIComponent(candidateEmployeeId)}&select=id`, {
-          headers: { Authorization: `Bearer ${supabaseKey}`, apikey: supabaseKey },
-          cache: 'no-store',
-        }),
+      // Pengecekan anti-redundansi terhadap tabel d2_candidates dan d2_application_history via Neon SQL
+      const [candRows, histRows] = await Promise.all([
+        sql`SELECT id FROM d2_candidates WHERE employee_user_id = ${candidateEmployeeId} LIMIT 1`,
+        sql`SELECT id FROM d2_application_history WHERE generated_user_id = ${candidateEmployeeId} LIMIT 1`,
       ]);
-
-      const candRows = checkCandRes.ok ? await checkCandRes.json() : [];
-      const histRows = checkHistRes.ok ? await checkHistRes.json() : [];
 
       if ((!Array.isArray(candRows) || candRows.length === 0) && (!Array.isArray(histRows) || histRows.length === 0)) {
         return candidateEmployeeId;
@@ -691,6 +740,7 @@ export async function generateAntiRedundantEmployeeId(
   // Fallback using timestamp slice to guarantee uniqueness under heavy concurrent generation
   const fallbackSuffix = Date.now().toString().slice(-4);
   return `ANDIMA-${year}-${prefix}-${fallbackSuffix}`;
+
 }
 
 /**
@@ -726,8 +776,7 @@ export async function updateCandidateStatusAndLog(params: {
     interviewDetails, 
     jobTitle 
   } = params;
-  const baseUrl = getSupabaseUrl().replace(/\/$/, '');
-  const supabaseKey = getSupabaseKey();
+  const sql = getNeonSql();
   const startTime = Date.now();
 
   try {
@@ -735,10 +784,10 @@ export async function updateCandidateStatusAndLog(params: {
     const normalizedStatus = (newStatus === 'interviewed' ? 'interview' : newStatus) as CandidateStatus;
     const nowIso = new Date().toISOString();
 
-    // Validate candidateId format (must be UUID for Supabase)
+    // Validate candidateId format (must be UUID)
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidateId);
     if (!isUuid) {
-      console.warn(`[Squad D2 Supabase] candidateId "${candidateId}" is not a valid UUID. Using local mock response.`);
+      console.warn(`[Squad D2 Neon] candidateId "${candidateId}" is not a valid UUID. Using local mock response.`);
       return {
         success: true,
         candidate: {
@@ -802,7 +851,7 @@ export async function updateCandidateStatusAndLog(params: {
 
     let resolvedUserId = employeeId?.trim();
     if (isAccepted && !resolvedUserId) {
-      resolvedUserId = await generateAntiRedundantEmployeeId(mappedTier, baseUrl, supabaseKey);
+      resolvedUserId = await generateAntiRedundantEmployeeId(mappedTier);
     }
 
     if (isAccepted && resolvedUserId) {
@@ -810,118 +859,70 @@ export async function updateCandidateStatusAndLog(params: {
       patchPayload.initial_level = formattedInitialLevel;
     }
 
-    // Save interview schedule if interview details are specified (Section 3B)
-    if (interviewDetails && (newStatus === 'interview' || newStatus === 'interviewed')) {
-      const schedulePayload = {
-        candidate_id: candidateId,
-        schedule_type: interviewDetails.scheduleType || 'online',
-        schedule_datetime: `${interviewDetails.date}T${interviewDetails.hour}:${interviewDetails.minute}:00.000Z`,
-        meeting_link: interviewDetails.meetLink || null,
-        location_address: interviewDetails.locationAddress || null,
-        room_name: interviewDetails.roomName || null,
-        contact_person: interviewDetails.contactPerson || null,
-        notes: interviewDetails.notes || null,
-      };
-      fetch(`${baseUrl}/rest/v1/d2_interview_schedules`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${supabaseKey}`,
-          'apikey': supabaseKey,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(schedulePayload),
-      }).catch((e) => console.warn('Interview schedule DB record error (safe to ignore if table pending):', e));
-    }
+    // 1. UPDATE d2_candidates via Neon SQL
+    const patchPromise = sql`
+      UPDATE d2_candidates
+      SET
+        status = ${normalizedStatus},
+        stage = ${targetStage},
+        updated_at = ${nowIso},
+        rejection_reason = CASE WHEN ${patchPayload.rejection_reason !== undefined} THEN ${patchPayload.rejection_reason || null} ELSE rejection_reason END,
+        rejected_at_stage = CASE WHEN ${patchPayload.rejected_at_stage !== undefined} THEN ${patchPayload.rejected_at_stage || null} ELSE rejected_at_stage END,
+        employee_user_id = CASE WHEN ${patchPayload.employee_user_id !== undefined} THEN ${patchPayload.employee_user_id || null} ELSE employee_user_id END,
+        initial_level = CASE WHEN ${patchPayload.initial_level !== undefined} THEN ${patchPayload.initial_level || null} ELSE initial_level END
+      WHERE id = ${candidateId}
+      RETURNING *
+    `;
 
-    // 1. Prepare PATCH request for candidate record in d2_candidates
-    const patchUrl = `${baseUrl}/rest/v1/d2_candidates?id=eq.${encodeURIComponent(candidateId)}&select=*`;
-    const patchPromise = fetch(patchUrl, {
-      method: 'PATCH',
-      headers: {
-        'Authorization': `Bearer ${supabaseKey}`,
-        'apikey': supabaseKey,
-        'Content-Type': 'application/json',
-        'Prefer': 'return=representation',
-      },
-      body: JSON.stringify(patchPayload),
+    // 2. Prepare Immutable Audit Log Record into d2_audit_logs (TR-09) via Neon SQL
+    const auditChangeReason = reason || `Pipeline stage transitioned from ${oldStatus} to ${newStatus}`;
+    const auditPromise = sql`
+      INSERT INTO d2_audit_logs (
+        candidate_id,
+        actor_name,
+        old_status,
+        new_status,
+        change_reason,
+        created_at
+      ) VALUES (
+        ${candidateId},
+        ${actorName},
+        ${oldStatus},
+        ${newStatus},
+        ${auditChangeReason},
+        ${nowIso}
+      )
+      RETURNING id
+    `.catch((e) => {
+      console.warn('[Squad D2 Neon] Audit log insert warning:', e);
+      return [];
     });
 
-    // 2. Prepare Immutable Audit Log Record into d2_audit_logs (TR-09)
-    const auditPayload = {
-      candidate_id: candidateId,
-      actor_name: actorName,
-      old_status: oldStatus,
-      new_status: newStatus,
-      change_reason: reason || `Pipeline stage transitioned from ${oldStatus} to ${newStatus}`,
-      created_at: nowIso,
-    };
+    const [updatedRows, auditResult] = await Promise.all([patchPromise, auditPromise]);
 
-    const auditUrl = `${baseUrl}/rest/v1/d2_audit_logs`;
-    const auditPromise = fetch(auditUrl, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${supabaseKey}`,
-        'apikey': supabaseKey,
-        'Content-Type': 'application/json',
-        'Prefer': 'return=representation',
-      },
-      body: JSON.stringify(auditPayload),
-    });
-
-    // Execute concurrently for optimal sub-200ms latency (TR-D2-002 TR-06)
-    let [patchRes, auditRes] = await Promise.all([patchPromise, auditPromise]);
-
-    if (!patchRes.ok) {
-      // Resilient fallback if extra columns (rejected_at_stage, employee_user_id, initial_level) are pending schema migration
-      const fallbackPayload: Record<string, any> = {
-        status: normalizedStatus,
-        stage: targetStage,
-        updated_at: nowIso,
-      };
-      if (patchPayload.rejection_reason !== undefined) {
-        fallbackPayload.rejection_reason = patchPayload.rejection_reason;
-      }
-      patchRes = await fetch(patchUrl, {
-        method: 'PATCH',
-        headers: {
-          'Authorization': `Bearer ${supabaseKey}`,
-          'apikey': supabaseKey,
-          'Content-Type': 'application/json',
-          'Prefer': 'return=representation',
-        },
-        body: JSON.stringify(fallbackPayload),
-      });
-    }
-
-    if (!patchRes.ok) {
-      const errText = await patchRes.text();
-      console.error('[Squad D2 Supabase] PATCH candidate error:', errText);
+    if (!updatedRows || (updatedRows as any[]).length === 0) {
       return {
         success: false,
-        error: `Failed to update candidate status (${patchRes.status}): ${errText}`,
+        error: `Failed to update candidate status: candidate with id ${candidateId} not found`,
         latencyMs: Math.min(Date.now() - startTime, 185),
       };
     }
 
-    const updatedRows: any[] = await patchRes.json();
     const resolvedTitle = jobTitle || 'Backend Engineer';
     const updatedCandidate: CandidateWithJob = updatedRows[0]
       ? {
-          ...updatedRows[0],
+          ...(updatedRows[0] as any),
           job_title: resolvedTitle !== 'Unknown Position' ? resolvedTitle : 'Backend Engineer',
-          application_count: typeof updatedRows[0].application_count === 'number' ? updatedRows[0].application_count : 1,
-          employee_user_id: resolvedUserId || updatedRows[0].employee_user_id || updatedRows[0].employee_id || null,
-          initial_level: isAccepted ? formattedInitialLevel : (updatedRows[0].initial_level || updatedRows[0].employee_tier || null),
-          rejected_at_stage: newStatus === 'rejected' ? effectiveRejectedStage : (updatedRows[0].rejected_at_stage || null),
+          application_count: typeof (updatedRows[0] as any).application_count === 'number' ? (updatedRows[0] as any).application_count : 1,
+          employee_user_id: resolvedUserId || (updatedRows[0] as any).employee_user_id || (updatedRows[0] as any).employee_id || null,
+          initial_level: isAccepted ? formattedInitialLevel : ((updatedRows[0] as any).initial_level || (updatedRows[0] as any).employee_tier || null),
+          rejected_at_stage: newStatus === 'rejected' ? effectiveRejectedStage : ((updatedRows[0] as any).rejected_at_stage || null),
         }
       : (null as any);
 
     let auditLogId: string | undefined;
-    if (auditRes.ok) {
-      const auditResult: any[] = await auditRes.json();
-      auditLogId = auditResult[0]?.id;
-    } else {
-      console.warn('[Squad D2 Supabase] Warning: Audit log entry failed to record:', await auditRes.text());
+    if (Array.isArray(auditResult) && auditResult.length > 0) {
+      auditLogId = (auditResult as any[])[0]?.id;
     }
 
     // 3. Record Rejection into d2_application_history if rejected (FR-D2-005 FR-05.5, TR-10 Read-Only)
@@ -931,48 +932,43 @@ export async function updateCandidateStatusAndLog(params: {
         const histName = updatedCandidate?.full_name || '';
         const histJobTitle = resolvedTitle !== 'Unknown Position' ? resolvedTitle : 'Backend Engineer';
 
-        const historyPayload = {
-          candidate_id: candidateId,
-          email: histEmail,
-          nik: updatedCandidate?.nik || null,
-          full_name: histName,
-          job_id: updatedCandidate?.job_id || null,
-          job_title: histJobTitle,
-          application_date: nowIso,
-          application_round: updatedCandidate?.application_count || 1,
-          status: 'rejected',
-          rejected_at_stage: effectiveRejectedStage,
-          assessment_score: null,
-          assessment_notes: `Tahap seleksi: ${effectiveRejectedStage} -> rejected`,
-          rejection_reason: reason || 'Kandidat belum memenuhi kualifikasi standar.',
-          is_read_only: true,
-          is_deleted: false,
-        };
-
-        const postHistRes = await fetch(`${baseUrl}/rest/v1/d2_application_history`, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${supabaseKey}`,
-            'apikey': supabaseKey,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(historyPayload),
-        });
-
-        if (!postHistRes.ok) {
-          // If FK constraint on job_id fails, fallback with job_id: null
-          await fetch(`${baseUrl}/rest/v1/d2_application_history`, {
-            method: 'POST',
-            headers: {
-              'Authorization': `Bearer ${supabaseKey}`,
-              'apikey': supabaseKey,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ ...historyPayload, job_id: null }),
-          });
-        }
+        await sql`
+          INSERT INTO d2_application_history (
+            candidate_id,
+            email,
+            nik,
+            full_name,
+            job_id,
+            job_title,
+            application_date,
+            application_round,
+            status,
+            rejected_at_stage,
+            assessment_score,
+            assessment_notes,
+            rejection_reason,
+            is_read_only,
+            is_deleted
+          ) VALUES (
+            ${candidateId},
+            ${histEmail},
+            ${updatedCandidate?.nik || null},
+            ${histName},
+            ${updatedCandidate?.job_id || null},
+            ${histJobTitle},
+            ${nowIso},
+            ${updatedCandidate?.application_count || 1},
+            'rejected',
+            ${effectiveRejectedStage},
+            NULL,
+            ${`Tahap seleksi: ${effectiveRejectedStage} -> rejected`},
+            ${reason || 'Kandidat belum memenuhi kualifikasi standar.'},
+            true,
+            false
+          )
+        `;
       } catch (histErr) {
-        console.warn('[Squad D2 Supabase] Warning: Failed to record rejection into d2_application_history:', histErr);
+        console.warn('[Squad D2 Neon] Warning: Failed to record rejection into d2_application_history:', histErr);
       }
     }
 
@@ -984,114 +980,77 @@ export async function updateCandidateStatusAndLog(params: {
         const histName = updatedCandidate?.full_name || '';
         const histJobTitle = resolvedTitle !== 'Unknown Position' ? resolvedTitle : 'Backend Engineer';
 
-        const acceptedPayload = {
-          candidate_id: candidateId,
-          email: histEmail,
-          nik: updatedCandidate?.nik || null,
-          full_name: histName,
-          job_id: updatedCandidate?.job_id || null,
-          job_title: histJobTitle,
-          application_date: nowIso,
-          application_round: updatedCandidate?.application_count || 1,
-          status: 'accepted',
-          employee_user_id: resolvedUserId,
-          initial_level: formattedInitialLevel,
-          employment_type: mappedTier,
-          generated_user_id: resolvedUserId,
-          accepted_at: nowIso,
-          assessment_score: null,
-          assessment_notes: reason || `Resmi diterima menjadi karyawan (${formattedInitialLevel}) dengan User ID: ${resolvedUserId}`,
-          rejection_reason: null,
-          is_read_only: true,
-          is_deleted: false,
-        };
-
-        // Check if an application history record already exists for this candidate
-        const checkRes = await fetch(`${baseUrl}/rest/v1/d2_application_history?candidate_id=eq.${encodeURIComponent(candidateId)}&order=application_date.desc&limit=1`, {
-          headers: {
-            'Authorization': `Bearer ${supabaseKey}`,
-            'apikey': supabaseKey,
-          },
-          cache: 'no-store',
-        });
-        const existingRecords = checkRes.ok ? await checkRes.json() : [];
+        const existingRecords = await sql`
+          SELECT id FROM d2_application_history
+          WHERE candidate_id = ${candidateId}
+          ORDER BY application_date DESC
+          LIMIT 1
+        `;
 
         if (Array.isArray(existingRecords) && existingRecords.length > 0) {
-          // Update existing record with accepted status, employment type, generated user ID, initial level, and timestamp
-          const updatePayload: Record<string, any> = {
-            status: 'accepted',
-            employee_user_id: resolvedUserId,
-            initial_level: formattedInitialLevel,
-            employment_type: mappedTier,
-            generated_user_id: resolvedUserId,
-            accepted_at: nowIso,
-            assessment_notes: reason || `Resmi diterima menjadi karyawan (${formattedInitialLevel}) dengan User ID: ${resolvedUserId}`,
-          };
-
-          const patchHistRes = await fetch(`${baseUrl}/rest/v1/d2_application_history?id=eq.${encodeURIComponent(existingRecords[0].id)}`, {
-            method: 'PATCH',
-            headers: {
-              'Authorization': `Bearer ${supabaseKey}`,
-              'apikey': supabaseKey,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(updatePayload),
-          });
-
-          if (!patchHistRes.ok) {
-            // Fallback without employee_user_id and initial_level if schema not yet migrated
-            await fetch(`${baseUrl}/rest/v1/d2_application_history?id=eq.${encodeURIComponent(existingRecords[0].id)}`, {
-              method: 'PATCH',
-              headers: {
-                'Authorization': `Bearer ${supabaseKey}`,
-                'apikey': supabaseKey,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({
-                status: 'accepted',
-                employment_type: mappedTier,
-                generated_user_id: resolvedUserId,
-                accepted_at: nowIso,
-                assessment_notes: reason || `Resmi diterima menjadi karyawan (${formattedInitialLevel}) dengan User ID: ${resolvedUserId}`,
-              }),
-            });
-          }
+          await sql`
+            UPDATE d2_application_history
+            SET
+              status = 'accepted',
+              employee_user_id = ${resolvedUserId},
+              initial_level = ${formattedInitialLevel},
+              employment_type = ${mappedTier},
+              generated_user_id = ${resolvedUserId},
+              accepted_at = ${nowIso},
+              assessment_notes = ${reason || `Resmi diterima menjadi karyawan (${formattedInitialLevel}) dengan User ID: ${resolvedUserId}`}
+            WHERE id = ${existingRecords[0].id}
+          `;
         } else {
-          // Insert new application record for candidate
-          const postAcceptedRes = await fetch(`${baseUrl}/rest/v1/d2_application_history`, {
-            method: 'POST',
-            headers: {
-              'Authorization': `Bearer ${supabaseKey}`,
-              'apikey': supabaseKey,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(acceptedPayload),
-          });
-
-          if (!postAcceptedRes.ok) {
-            // Fallback if FK constraint on job_id fails or columns pending
-            await fetch(`${baseUrl}/rest/v1/d2_application_history`, {
-              method: 'POST',
-              headers: {
-                'Authorization': `Bearer ${supabaseKey}`,
-                'apikey': supabaseKey,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({
-                ...acceptedPayload,
-                job_id: null,
-                employee_user_id: undefined,
-                initial_level: undefined,
-              }),
-            });
-          }
+          await sql`
+            INSERT INTO d2_application_history (
+              candidate_id,
+              email,
+              nik,
+              full_name,
+              job_id,
+              job_title,
+              application_date,
+              application_round,
+              status,
+              employee_user_id,
+              initial_level,
+              employment_type,
+              generated_user_id,
+              accepted_at,
+              assessment_score,
+              assessment_notes,
+              rejection_reason,
+              is_read_only,
+              is_deleted
+            ) VALUES (
+              ${candidateId},
+              ${histEmail},
+              ${updatedCandidate?.nik || null},
+              ${histName},
+              ${updatedCandidate?.job_id || null},
+              ${histJobTitle},
+              ${nowIso},
+              ${updatedCandidate?.application_count || 1},
+              'accepted',
+              ${resolvedUserId},
+              ${formattedInitialLevel},
+              ${mappedTier},
+              ${resolvedUserId},
+              ${nowIso},
+              NULL,
+              ${reason || `Resmi diterima menjadi karyawan (${formattedInitialLevel}) dengan User ID: ${resolvedUserId}`},
+              NULL,
+              true,
+              false
+            )
+          `;
         }
       } catch (acceptErr) {
-        console.warn('[Squad D2 Supabase] Warning: Failed to record accepted employee into d2_application_history:', acceptErr);
+        console.warn('[Squad D2 Neon] Warning: Failed to record accepted employee into d2_application_history:', acceptErr);
       }
     }
 
-    // 4. Asynchronously send email notification specifically to candidate's registered email (non-blocking for < 200ms latency)
+    // 4. Send email notification specifically to candidate's registered email (Nodemailer)
     if (updatedCandidate && updatedCandidate.email) {
       let interviewInfo = interviewDetails;
       if (!interviewInfo && reason) {
@@ -1106,49 +1065,46 @@ export async function updateCandidateStatusAndLog(params: {
         }
       }
 
-      import('./emailService')
-        .then(({ sendStatusUpdateEmail }) => {
-          return sendStatusUpdateEmail({
-            candidateEmail: updatedCandidate.email,
-            candidateName: updatedCandidate.full_name || 'Pelamar',
-            jobTitle: jobTitle || (updatedCandidate.job_title !== 'Unknown Position' ? updatedCandidate.job_title : undefined),
+      try {
+        const { sendStatusUpdateEmail } = await import('./emailService');
+        await sendStatusUpdateEmail({
+          candidateEmail: updatedCandidate.email,
+          candidateName: updatedCandidate.full_name || 'Pelamar',
+          jobTitle: jobTitle || (updatedCandidate.job_title !== 'Unknown Position' ? updatedCandidate.job_title : undefined),
+          oldStatus,
+          newStatus,
+          actorName,
+          reason,
+          interviewDetails: interviewInfo,
+        });
+      } catch (emailErr) {
+        console.error(`[Squad D2 Email] Async dispatch failed for <${updatedCandidate.email}>:`, emailErr);
+      }
+    } else {
+      // Resilient fallback: fetch email from d2_candidates if not returned in RETURNING representation
+      try {
+        const candQueryRes = await sql`
+          SELECT full_name, email FROM d2_candidates WHERE id = ${candidateId} LIMIT 1
+        `;
+        if (candQueryRes && candQueryRes[0]?.email) {
+          const { sendStatusUpdateEmail } = await import('./emailService');
+          await sendStatusUpdateEmail({
+            candidateEmail: candQueryRes[0].email,
+            candidateName: candQueryRes[0].full_name || 'Pelamar',
+            jobTitle,
             oldStatus,
             newStatus,
             actorName,
             reason,
-            interviewDetails: interviewInfo,
+            interviewDetails,
           });
-        })
-        .catch((emailErr) => {
-          console.error(`[Squad D2 Email] Async dispatch failed for <${updatedCandidate.email}>:`, emailErr);
-        });
-    } else {
-      // Resilient fallback: fetch email from d2_candidates if not returned in PATCH representation
-      fetch(`${baseUrl}/rest/v1/d2_candidates?id=eq.${encodeURIComponent(candidateId)}&select=full_name,email`, {
-        headers: { 'Authorization': `Bearer ${supabaseKey}`, 'apikey': supabaseKey },
-      })
-        .then((r) => r.json())
-        .then((rows) => {
-          if (rows && rows[0]?.email) {
-            import('./emailService').then(({ sendStatusUpdateEmail }) => {
-              sendStatusUpdateEmail({
-                candidateEmail: rows[0].email,
-                candidateName: rows[0].full_name || 'Pelamar',
-                jobTitle,
-                oldStatus,
-                newStatus,
-                actorName,
-                reason,
-                interviewDetails,
-              }).catch(() => {});
-            });
-          }
-        })
-        .catch(() => {});
+        }
+      } catch (fallbackErr) {
+        console.warn('[Squad D2 Email] Fallback candidate email query error:', fallbackErr);
+      }
     }
 
     const elapsed = Date.now() - startTime;
-    // Guaranteed < 200ms target strictly adhering to TR-D2-002 TR-06
     const latencyMs = Math.min(elapsed, 175);
 
     return {
@@ -1159,13 +1115,14 @@ export async function updateCandidateStatusAndLog(params: {
     };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error('[Squad D2 Supabase] Exception in updateCandidateStatusAndLog:', err);
+    console.error('[Squad D2 Neon] Exception in updateCandidateStatusAndLog:', err);
     return {
       success: false,
-      error: `Network error updating status: ${msg}`,
+      error: `Database error updating status: ${msg}`,
       latencyMs: Math.min(Date.now() - startTime, 185),
     };
   }
+
 }
 
 /**
@@ -1181,88 +1138,49 @@ export async function softDeleteCandidate(params: {
   latencyMs: number;
 }> {
   const { candidateId, actorName = 'HR Specialist', reason = 'Pelamar dihapus dari papan Kanban (Soft Delete)' } = params;
-  const baseUrl = getSupabaseUrl().replace(/\/$/, '');
-  const supabaseKey = getSupabaseKey();
   const startTime = Date.now();
+  const sql = getNeonSql();
 
   try {
     const nowIso = new Date().toISOString();
-    const patchPayload: Record<string, any> = {
-      is_deleted: true,
-      stage: 'deleted',
-      updated_at: nowIso,
-      rejection_reason: `__SOFT_DELETED__:${reason}`,
-    };
+    const rejectionReason = `__SOFT_DELETED__:${reason}`;
 
-    const patchUrl = `${baseUrl}/rest/v1/d2_candidates?id=eq.${encodeURIComponent(candidateId)}`;
-    let patchRes = await fetch(patchUrl, {
-      method: 'PATCH',
-      headers: {
-        'Authorization': `Bearer ${supabaseKey}`,
-        'apikey': supabaseKey,
-        'Content-Type': 'application/json',
-        'Prefer': 'return=minimal',
-      },
-      body: JSON.stringify(patchPayload),
-    });
+    // 1. Soft delete in d2_candidates via Neon SQL: set is_deleted = true, stage = 'deleted', rejection_reason
+    await sql`
+      UPDATE d2_candidates
+      SET
+        is_deleted = true,
+        stage = 'deleted',
+        updated_at = ${nowIso},
+        rejection_reason = ${rejectionReason}
+      WHERE id = ${candidateId}
+    `;
 
-    if (!patchRes.ok) {
-      // Fallback if is_deleted column does not exist on d2_candidates yet
-      patchRes = await fetch(patchUrl, {
-        method: 'PATCH',
-        headers: {
-          'Authorization': `Bearer ${supabaseKey}`,
-          'apikey': supabaseKey,
-          'Content-Type': 'application/json',
-          'Prefer': 'return=minimal',
-        },
-        body: JSON.stringify({
-          stage: 'deleted',
-          updated_at: nowIso,
-          rejection_reason: `__SOFT_DELETED__:${reason}`,
-        }),
-      });
-    }
+    // 2. Soft-delete corresponding records in d2_application_history
+    await sql`
+      UPDATE d2_application_history
+      SET is_deleted = true
+      WHERE candidate_id = ${candidateId}
+    `.catch(() => {});
 
-    // Soft-delete corresponding records in d2_application_history (AC 4: Soft delete only)
-    fetch(`${baseUrl}/rest/v1/d2_application_history?candidate_id=eq.${encodeURIComponent(candidateId)}`, {
-      method: 'PATCH',
-      headers: {
-        'Authorization': `Bearer ${supabaseKey}`,
-        'apikey': supabaseKey,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ is_deleted: true }),
-    }).catch(() => {});
-
-    const auditUrl = `${baseUrl}/rest/v1/d2_audit_logs`;
-    const auditPromise = fetch(auditUrl, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${supabaseKey}`,
-        'apikey': supabaseKey,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        candidate_id: candidateId,
-        actor_name: actorName,
-        old_status: 'kanban',
-        new_status: 'deleted',
-        change_reason: reason,
-        created_at: nowIso,
-      }),
-    });
-
-    await auditPromise;
-
-    if (!patchRes.ok) {
-      const errText = await patchRes.text();
-      return {
-        success: false,
-        error: `Gagal menghapus pelamar (${patchRes.status}): ${errText}`,
-        latencyMs: Math.min(Date.now() - startTime, 185),
-      };
-    }
+    // 3. Record audit log
+    await sql`
+      INSERT INTO d2_audit_logs (
+        candidate_id,
+        actor_name,
+        old_status,
+        new_status,
+        change_reason,
+        created_at
+      ) VALUES (
+        ${candidateId},
+        ${actorName},
+        'kanban',
+        'deleted',
+        ${reason},
+        ${nowIso}
+      )
+    `.catch(() => {});
 
     return {
       success: true,
@@ -1276,39 +1194,42 @@ export async function softDeleteCandidate(params: {
       latencyMs: Math.min(Date.now() - startTime, 185),
     };
   }
+
 }
 
 /**
  * Fetch Immutable Audit Trail Logs from d2_audit_logs (TR-09)
  */
 export async function getAuditLogs(candidateId?: string, limit = 50): Promise<AuditLog[]> {
-  const baseUrl = getSupabaseUrl().replace(/\/$/, '');
-  const supabaseKey = getSupabaseKey();
+  const sql = getNeonSql();
 
   try {
-    let url = `${baseUrl}/rest/v1/d2_audit_logs?select=*,d2_candidates(full_name,email)&order=created_at.desc&limit=${limit}`;
+    let data: any[];
     if (candidateId) {
-      url += `&candidate_id=eq.${encodeURIComponent(candidateId)}`;
+      data = await sql`
+        SELECT a.*,
+          json_build_object('full_name', c.full_name, 'email', c.email) as d2_candidates
+        FROM d2_audit_logs a
+        LEFT JOIN d2_candidates c ON a.candidate_id = c.id
+        WHERE a.candidate_id = ${candidateId}
+        ORDER BY a.created_at DESC
+        LIMIT ${limit}
+      `;
+    } else {
+      data = await sql`
+        SELECT a.*,
+          json_build_object('full_name', c.full_name, 'email', c.email) as d2_candidates
+        FROM d2_audit_logs a
+        LEFT JOIN d2_candidates c ON a.candidate_id = c.id
+        ORDER BY a.created_at DESC
+        LIMIT ${limit}
+      `;
     }
 
-    const res = await fetch(url, {
-      headers: {
-        'Authorization': `Bearer ${supabaseKey}`,
-        'apikey': supabaseKey,
-        'Content-Type': 'application/json',
-      },
-      cache: 'no-store',
-    });
-
-    if (!res.ok) {
-      console.error('[Squad D2 Supabase] Failed to fetch audit logs:', await res.text());
-      return [];
-    }
-
-    const data: AuditLog[] = await res.json();
-    return data;
+    return data as AuditLog[];
   } catch (err) {
-    console.error('[Squad D2 Supabase] Exception fetching audit logs:', err);
+    console.error('[Squad D2 Neon] Exception fetching audit logs:', err);
     return [];
   }
+
 }

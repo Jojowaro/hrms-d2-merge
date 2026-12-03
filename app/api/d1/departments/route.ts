@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { getPrisma } from '@/lib/neon/prisma';
 import { requireD1Access } from '@/utils/d1Access';
 import { getSupabaseApiClient } from '@/utils/supabase/api';
 import { logActivity } from '@/utils/d1ActivityLog';
@@ -7,16 +8,13 @@ import { cleanDepartmentName, DEPARTMENT_NAME_CHARS_MESSAGE, exactIlikePattern, 
 
 export async function GET() {
   try {
-    const supabase = getSupabaseApiClient();
-    const { data, error } = await supabase
-      .from('d1_departments')
-      .select('id, nama_departemen, created_at')
-      .is('deleted_at', null)
-      .order('nama_departemen', { ascending: true });
+    const data = await getPrisma().d1Department.findMany({
+      where: { deleted_at: null },
+      select: { id: true, nama_departemen: true, created_at: true },
+      orderBy: { nama_departemen: 'asc' },
+    });
 
-    if (error) throw error;
-
-    return NextResponse.json({ success: true, data: data || [] });
+    return NextResponse.json({ success: true, data });
   } catch (err: unknown) {
     return NextResponse.json(
       {

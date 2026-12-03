@@ -18,7 +18,7 @@ import {
 import AppHeader from "@/components/AppHeader";
 import { useLanguage } from "@/components/i18n/LanguageProvider";
 import { SkeletonBlock } from "@/components/hrms/Skeleton";
-import { badgeClass, buttonClass, cardClass, modalClass, pageTitleClass, type BadgeTone, pageBgClass } from "@/components/ui/styles";
+import { badgeClass, buttonClass, cardClass, modalClass, pageTitleClass, type BadgeTone, pageBgClass, pageContainerClass } from "@/components/ui/styles";
 import { createClient } from "@/utils/supabase/client";
 
 type Mode = "enrollment" | "attendance";
@@ -1106,6 +1106,27 @@ export default function FaceBiometricWorkspace({ mode }: { mode: Mode }) {
         return;
       }
 
+      // HR can close an attendance period; the database then rejects every
+      // clock-in and clock-out on those days. Say so instead of blaming the
+      // connection.
+      const periodClosedMessage = localized(
+        `Presensi tanggal ${attendanceDate} tidak bisa dicatat karena periode presensi itu sudah ditutup HR. Hubungi HR.`,
+        `Attendance for ${attendanceDate} cannot be recorded because HR has closed that attendance period. Contact HR.`,
+      );
+      const isPeriodClosedError = (error: { code?: string; message?: string }) => error.code === "42501" && /period is closed/i.test(error.message ?? "");
+      const { data: closedPeriod, error: closingLookupError } = await supabase
+        .from("d3_attendance_closings")
+        .select("id")
+        .eq("status", "CLOSED")
+        .lte("period_start", attendanceDate)
+        .gte("period_end", attendanceDate)
+        .limit(1)
+        .maybeSingle();
+      if (!closingLookupError && closedPeriod) {
+        setErrorMessage(periodClosedMessage);
+        return;
+      }
+
       let type: "CLOCK_IN" | "CLOCK_OUT";
       if (!existingAttendance) {
         type = "CLOCK_IN";
@@ -1122,7 +1143,7 @@ export default function FaceBiometricWorkspace({ mode }: { mode: Mode }) {
             notes: "Face biometric verification",
           });
         if (error) {
-          setErrorMessage(localized("Clock-in belum dapat dicatat ke riwayat presensi. Periksa koneksi lalu coba kembali.", "Clock-in could not be recorded in attendance history. Check your connection and try again."));
+          setErrorMessage(isPeriodClosedError(error) ? periodClosedMessage : localized("Clock-in belum dapat dicatat ke riwayat presensi. Periksa koneksi lalu coba kembali.", "Clock-in could not be recorded in attendance history. Check your connection and try again."));
           return;
         }
         setTodayAttendance({ id: "", clock_in: recordedAt, clock_out: null });
@@ -1143,7 +1164,7 @@ export default function FaceBiometricWorkspace({ mode }: { mode: Mode }) {
           })
           .eq("id", todayAttendance.id);
         if (error) {
-          setErrorMessage(localized("Clock-out belum dapat diperbarui di riwayat presensi. Periksa koneksi lalu coba kembali.", "Clock-out could not be updated in attendance history. Check your connection and try again."));
+          setErrorMessage(isPeriodClosedError(error) ? periodClosedMessage : localized("Clock-out belum dapat diperbarui di riwayat presensi. Periksa koneksi lalu coba kembali.", "Clock-out could not be updated in attendance history. Check your connection and try again."));
           return;
         }
         setTodayAttendance({ ...todayAttendance, clock_out: recordedAt });
@@ -1295,7 +1316,7 @@ export default function FaceBiometricWorkspace({ mode }: { mode: Mode }) {
       )}
 
       {/* The shared AppHeader is 58px tall; the workspace fills the rest of the viewport. */}
-      <div className="relative z-10 mx-auto flex h-[calc(100dvh-58px)] max-w-[1440px] min-h-0 flex-col px-3 py-3 sm:px-5 sm:py-4 lg:px-7">
+      <div className={`${pageContainerClass} relative z-10 flex h-[calc(100dvh-58px)] min-h-0 flex-col py-3 sm:py-4`}>
         <section className="shrink-0">
           {isEnrollment ? (
             <div className={`${cardClass} mx-auto flex max-w-3xl items-center justify-center gap-3 px-5 py-3 text-center`}>

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { 
+  getNeonSql,
   uploadApplicantCv, 
   uploadApplicantCertificate,
   insertCandidate, 
@@ -51,11 +52,41 @@ function sanitizeText(input: string): string {
 }
 
 const EMAIL_REGEX = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
+const MAX_SOCIAL_MEDIA_ACCOUNTS = 6;
+const MAX_SKILL_WORDS = 20;
+const MAX_SKILL_WORD_LENGTH = 25;
+const MAX_SKILL_TOTAL_CHARS = 200;
+
+function normalizeGender(value: string): 'Male' | 'Female' | null {
+  const normalized = sanitizeText(value).toLowerCase();
+  if (normalized === 'male') return 'Male';
+  if (normalized === 'female') return 'Female';
+  return null;
+}
+
+function countSocialMediaEntries(value: string): number {
+  const trimmed = value.trim();
+  if (!trimmed) return 0;
+
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) {
+      return parsed.filter(Boolean).length;
+    }
+  } catch {
+    // Fallback to delimited string format ("Platform: handle, Platform2: handle2")
+  }
+
+  return trimmed
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean).length;
+}
 
 /**
  * POST /api/squad-d2/register
- * Memproses pendaftaran pelamar multi-jalur, upload CV ke Supabase Storage,
- * mendeteksi pelamar berulang berbasis Email/NIK (< 100ms TR-D2-002 TR-08),
+ * Memproses pendaftaran pelamar multi-jalur, upload CV ke Neon Object Storage,
+ * mendeteksi pelamar berulang berbasis Email/NIK (< 100ms TR-D2-002 TR-08) via NeonDB,
  * menyimpan ke tabel d2_candidates, dan menyinkronkan ke d2_application_history (FR-D2-005).
  */
 export async function POST(request: NextRequest): Promise<NextResponse> {
@@ -83,6 +114,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // 2. Extract Data from Content-Type
     const contentType = request.headers.get('content-type') || '';
     let rawFullName = '';
+    let rawGender = '';
     let rawNik = '';
     let rawEmail = '';
     let rawPhoneNumber = '';
@@ -99,6 +131,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     if (contentType.includes('multipart/form-data')) {
       const formData = await request.formData();
       rawFullName = (formData.get('fullName') as string) || '';
+      rawGender = (formData.get('gender') as string) || '';
       rawNik = (formData.get('nik') as string) || (formData.get('nikNumber') as string) || '';
       rawEmail = (formData.get('email') as string) || '';
       rawPhoneNumber = (formData.get('phoneNumber') as string) || (formData.get('phone') as string) || '';
@@ -122,6 +155,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     } else if (contentType.includes('application/json')) {
       const json = await request.json();
       rawFullName = json.fullName || '';
+      rawGender = json.gender || '';
       rawNik = json.nik || json.nikNumber || '';
       rawEmail = json.email || '';
       rawPhoneNumber = json.phoneNumber || json.phone || '';
@@ -162,6 +196,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       errors.fullName = ['Invalid Format, must contain letters only'];
     }
 
+    const gender = normalizeGender(rawGender);
+    if (!rawGender.trim()) {
+      errors.gender = ['Gender must be selected!'];
+    } else if (!gender) {
+      errors.gender = ['Gender must be Male or Female.'];
+    }
+
     const email = sanitizeText(rawEmail).toLowerCase();
     if (!email) {
       errors.email = ['Email must be filled!'];
@@ -187,10 +228,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       errors.phoneNumber = ['Invalid phone number format.'];
     }
 
-    // Social Media Username validation (Mandatory!)
+    // Social Media Username validation (Mandatory, max 6 accounts!)
     const socialMedia = sanitizeText(rawSocialMedia);
+    const socialMediaCount = countSocialMediaEntries(socialMedia);
     if (!socialMedia) {
       errors.socialMedia = ['Social Media Username must be filled!'];
+    } else if (socialMediaCount > MAX_SOCIAL_MEDIA_ACCOUNTS) {
+      errors.socialMedia = [`Maximum ${MAX_SOCIAL_MEDIA_ACCOUNTS} social media accounts allowed (current: ${socialMediaCount}).`];
     }
 
     // Skill Portofolio Link validation (Mandatory!)
@@ -199,14 +243,20 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       errors.portfolioUrl = ['Skill Portofolio Link must be filled!'];
     }
 
-    // Skill Description validation (Must filled, max 20 words!)
+    // Skill Description validation (Must filled, max 20 words, max 25 chars/word, max 200 chars total!)
     const skills = sanitizeText(rawSkills);
     if (!skills) {
       errors.skills = ['Skill Description must be filled!'];
     } else {
-      const wordCount = skills.split(/\s+/).filter(Boolean).length;
-      if (wordCount > 20) {
-        errors.skills = [`Skill description maximum 20 words (current: ${wordCount} words)!`];
+      const words = skills.split(/\s+/).filter(Boolean);
+      const wordCount = words.length;
+      const hasOverlongWord = words.some((word) => word.length > MAX_SKILL_WORD_LENGTH);
+      if (skills.length > MAX_SKILL_TOTAL_CHARS) {
+        errors.skills = [`Skill description cannot exceed ${MAX_SKILL_TOTAL_CHARS} characters (current: ${skills.length} characters)!`];
+      } else if (wordCount > MAX_SKILL_WORDS) {
+        errors.skills = [`Skill description maximum ${MAX_SKILL_WORDS} words (current: ${wordCount} words)!`];
+      } else if (hasOverlongWord) {
+        errors.skills = [`Each word in skill description cannot exceed ${MAX_SKILL_WORD_LENGTH} characters!`];
       }
     }
 
@@ -287,14 +337,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     // ==============================================================================
     // 5.5. Detect Repeat Applicant (FR-D2-005 FR-05.1 & TR-D2-002 TR-08 < 100ms)
-    // Identity Matching: Email OR NIK match against d2_candidates & d2_application_history
+    // Identity Matching: Email OR NIK match against NeonDB d2_candidates & d2_application_history
     // ==============================================================================
-    const baseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').replace(/\/$/, '');
-    const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || '';
-
-    const filterQuery = nik
-      ? `or=(email.eq.${encodeURIComponent(email)},nik.eq.${encodeURIComponent(nik)})`
-      : `email=eq.${encodeURIComponent(email)}`;
+    const sql = getNeonSql();
 
     let totalPrior = 0;
     let maxCandidateRound = 0;
@@ -302,28 +347,31 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     const lookupStart = Date.now();
     try {
-      // Execute parallel lookups across d2_candidates and d2_application_history
-      const [candCheckRes, histCheckRes] = await Promise.all([
-        fetch(
-          `${baseUrl}/rest/v1/d2_candidates?${filterQuery}&select=id,job_id,application_count,status`,
-          {
-            headers: {
-              'Authorization': `Bearer ${supabaseKey}`,
-              'apikey': supabaseKey,
-            },
-            cache: 'no-store',
-          }
-        ),
-        fetch(
-          `${baseUrl}/rest/v1/d2_application_history?${filterQuery}&is_deleted=eq.false&select=id,application_round,status`,
-          {
-            headers: {
-              'Authorization': `Bearer ${supabaseKey}`,
-              'apikey': supabaseKey,
-            },
-            cache: 'no-store',
-          }
-        ),
+      // Execute parallel lookups across d2_candidates and d2_application_history via NeonDB
+      const [candRows, histRows] = await Promise.all([
+        sql`
+          SELECT id, job_id, application_count, status, stage, is_deleted, rejection_reason
+          FROM d2_candidates
+          WHERE (
+            (${email || null}::text IS NOT NULL AND LOWER(email) = ${email})
+            OR (${nik || null}::text IS NOT NULL AND nik = ${nik})
+          )
+        `.catch((err) => {
+          console.warn('[Squad D2 Neon] Warning querying d2_candidates for repeat check:', err);
+          return [];
+        }),
+        sql`
+          SELECT id, application_round, status
+          FROM d2_application_history
+          WHERE is_deleted = false
+            AND (
+              (${email || null}::text IS NOT NULL AND LOWER(email) = ${email})
+              OR (${nik || null}::text IS NOT NULL AND nik = ${nik})
+            )
+        `.catch((err) => {
+          console.warn('[Squad D2 Neon] Warning querying d2_application_history for repeat check:', err);
+          return [];
+        }),
       ]);
 
       const lookupElapsed = Date.now() - lookupStart;
@@ -331,47 +379,49 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         console.warn(`[TR-D2-002 TR-08] Repeat applicant lookup took ${lookupElapsed}ms (target < 100ms)`);
       }
 
-      if (candCheckRes.ok) {
-        const candRows = await candCheckRes.json();
-        if (Array.isArray(candRows) && candRows.length > 0) {
-          // Pencegahan Duplikasi: Jika pelamar masih aktif di posisi lowongan yang sama
-          const duplicateActive = candRows.find(
-            (r: any) =>
-              r.job_id === validJobId &&
-              r.status !== 'rejected' &&
-              r.status !== 'deleted'
-          );
-          if (duplicateActive) {
-            return NextResponse.json(
-              {
-                success: false,
-                message:
-                  'Anda sudah memiliki berkas lamaran aktif untuk posisi ini yang sedang dalam proses seleksi. Anda tidak perlu mengirimkan formulir ganda untuk posisi yang sama.',
-                errors: {
-                  email: ['Lamaran Anda untuk posisi ini sudah terdaftar dan masih dalam proses peninjauan.'],
-                },
-              },
-              { status: 409 }
-            );
-          }
+      if (Array.isArray(candRows) && candRows.length > 0) {
+        const activeCandRows = candRows.filter(
+          (r: any) =>
+            r.is_deleted !== true &&
+            r.stage !== 'deleted' &&
+            r.status !== 'deleted' &&
+            !String(r.rejection_reason || '').startsWith('__SOFT_DELETED__')
+        );
 
-          totalPrior += candRows.length;
-          maxCandidateRound = candRows.reduce(
-            (max: number, r: any) => Math.max(max, r.application_count || 1),
-            0
+        // Pencegahan Duplikasi: Jika pelamar masih aktif di posisi lowongan yang sama
+        const duplicateActive = activeCandRows.find(
+          (r: any) =>
+            r.job_id === validJobId &&
+            r.status !== 'rejected' &&
+            r.status !== 'deleted'
+        );
+        if (duplicateActive) {
+          return NextResponse.json(
+            {
+              success: false,
+              message:
+                'Anda sudah memiliki berkas lamaran aktif untuk posisi ini yang sedang dalam proses seleksi. Anda tidak perlu mengirimkan formulir ganda untuk posisi yang sama.',
+              errors: {
+                email: ['Lamaran Anda untuk posisi ini sudah terdaftar dan masih dalam proses peninjauan.'],
+              },
+            },
+            { status: 409 }
           );
         }
+
+        totalPrior += candRows.length;
+        maxCandidateRound = candRows.reduce(
+          (max: number, r: any) => Math.max(max, r.application_count || 1),
+          0
+        );
       }
 
-      if (histCheckRes.ok) {
-        const histRows = await histCheckRes.json();
-        if (Array.isArray(histRows) && histRows.length > 0) {
-          totalPrior += histRows.length;
-          maxHistoryRound = histRows.reduce(
-            (max: number, r: any) => Math.max(max, r.application_round || 1),
-            0
-          );
-        }
+      if (Array.isArray(histRows) && histRows.length > 0) {
+        totalPrior += histRows.length;
+        maxHistoryRound = histRows.reduce(
+          (max: number, r: any) => Math.max(max, r.application_round || 1),
+          0
+        );
       }
     } catch (err) {
       console.warn('[Squad D2 API] Warning during repeat applicant check:', err);
@@ -382,10 +432,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const isRepeatApplicant = applicationCount >= 2;
     const repeatLabel = isRepeatApplicant ? `Pelamar ke-${applicationCount} Kali` : 'Kandidat Baru';
 
-    // 6. Insert Candidate into Supabase Database (d2_candidates)
+    // 6. Insert Candidate into NeonDB (d2_candidates)
     const insertResult = await insertCandidate({
       job_id: validJobId,
       full_name: fullName,
+      gender: gender,
       nik: nik || null,
       email: email,
       phone_number: phoneNumber,
@@ -411,36 +462,44 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       );
     }
 
-    // 6.5. Synchronize initial record to d2_application_history (FR-D2-005 FR-05.6, TR-10 Read-Only)
+    // 6.5. Synchronize initial record to NeonDB d2_application_history (FR-D2-005 FR-05.6, TR-10 Read-Only)
     if (insertResult.data?.id) {
       try {
         const jobInfo = await getJobPostById(validJobId);
-        const historyPayload = {
-          candidate_id: insertResult.data.id,
-          email: email,
-          nik: nik || null,
-          full_name: fullName,
-          job_id: validJobId,
-          job_title: jobInfo?.title || 'Specialized Position',
-          application_date: new Date().toISOString(),
-          application_round: applicationCount,
-          status: 'applied',
-          assessment_notes: `Skills: ${skills}${certStoragePath ? ` | Certificate: ${certStoragePath}` : ''}${socialMedia ? ` | SocialMedia: ${socialMedia}` : ''}${portfolioUrl ? ` | Portfolio: ${portfolioUrl}` : ''}`,
-          is_read_only: true,
-          is_deleted: false,
-        };
+        const nowIso = new Date().toISOString();
+        const assessmentNotes = `Gender: ${gender} | Skills: ${skills}${certStoragePath ? ` | Certificate: ${certStoragePath}` : ''}${socialMedia ? ` | SocialMedia: ${socialMedia}` : ''}${portfolioUrl ? ` | Portfolio: ${portfolioUrl}` : ''}`;
 
-        await fetch(`${baseUrl}/rest/v1/d2_application_history`, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${supabaseKey}`,
-            'apikey': supabaseKey,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(historyPayload),
-        });
+        await sql`
+          INSERT INTO d2_application_history (
+            candidate_id,
+            email,
+            nik,
+            full_name,
+            job_id,
+            job_title,
+            application_date,
+            application_round,
+            status,
+            assessment_notes,
+            is_read_only,
+            is_deleted
+          ) VALUES (
+            ${insertResult.data.id},
+            ${email},
+            ${nik || null},
+            ${fullName},
+            ${validJobId},
+            ${jobInfo?.title || 'Specialized Position'},
+            ${nowIso},
+            ${applicationCount},
+            'applied',
+            ${assessmentNotes},
+            true,
+            false
+          )
+        `;
       } catch (histInsertErr) {
-        console.warn('[Squad D2 API] Warning: Failed to record into d2_application_history:', histInsertErr);
+        console.warn('[Squad D2 API] Warning: Failed to record into NeonDB d2_application_history:', histInsertErr);
       }
     }
 

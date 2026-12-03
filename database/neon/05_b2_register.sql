@@ -25,6 +25,7 @@ begin
   end if;
   perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('d3:b2:employee:' || lower(btrim(v_employee_code))));
   perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('d3:b2:email:' || lower(btrim(v_email))));
+  if exists (select 1 from public.d3_b2_employee_sources source where source.b2_register_id = v_b2_id) then return; end if;
   select count(*) into v_candidate_count from public.d3_employee employee where lower(btrim(employee.employee_id))=lower(btrim(v_employee_code)) or lower(btrim(employee.email))=lower(btrim(v_email));
   if v_candidate_count>1 then insert into public.d3_employee_sync_events (b2_register_id,event_kind,message) values (v_b2_id,'AMBIGUOUS_IDENTIFIER','Employee ID atau email B2 cocok dengan lebih dari satu employee D3.') on conflict (b2_register_id,event_kind) do update set message=excluded.message; return; end if;
   if v_candidate_count=1 then

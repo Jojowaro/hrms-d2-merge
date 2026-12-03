@@ -3,9 +3,10 @@
 // filter (eq, neq, gt, gte, lt, lte, like, ilike, is, in, cs, cd, ov, match, fts, not, or/and),
 // order, limit/offset, count, single(), insert/upsert/update/delete dengan return=representation, dan RPC.
 import type { PoolClient } from "pg";
+import type { NeonTableQuery } from "@/lib/neon/prisma";
 import { getFunction, type ForeignKey, type SchemaInfo, type TableInfo } from "@/lib/neon/schema";
 import { D3_POLICIES, PORTED_FUNCTIONS_SQL, PORTED_RPC_NAMES } from "@/lib/neon/ported-functions";
-import { isHrOrManager, isStaffOnlyTable } from "@/lib/access-rules";
+import { isD1Table, isHrOrManager, isStaffOnlyTable } from "@/lib/access-rules";
 import {
   D4_ME_SQL,
   D4_PORTED_FUNCTIONS_SQL,
@@ -76,7 +77,7 @@ function assertTableAccess(access: Access, table: string, write: boolean) {
   if (isStaffOnlyTable(table) && !isHrOrManager(access.appRole)) {
     throw new PostgrestError(403, "42501", `permission denied for table ${table}`, null, "Fitur ini hanya untuk HR atau Manager.");
   }
-  if (write && SERVER_WRITE_ONLY_TABLES.has(table)) {
+  if (write && (isD1Table(table) || SERVER_WRITE_ONLY_TABLES.has(table))) {
     throw new PostgrestError(403, "42501", `permission denied for table ${table}`, null, "Tabel ini hanya bisa diubah dari server.");
   }
 }
@@ -636,7 +637,7 @@ export type TableRequest = {
 };
 
 /** Aturan tulis D4 (pengganti RLS "with check" + default kolom pelaku). Mengubah rows di tempat. */
-async function applyD4InsertRules(client: PoolClient, table: TableInfo, rows: Record<string, unknown>[]) {
+async function applyD4InsertRules(client: NeonTableQuery, table: TableInfo, rows: Record<string, unknown>[]) {
   const identity = await client.query<{ role: string | null; me: string | null; sub: string | null }>(
     `select ${D4_ROLE_SQL} as role, ${D4_ME_SQL} as me, nullif(current_setting('request.jwt.claim.sub', true), '') as sub`,
   );
@@ -661,7 +662,7 @@ async function applyD4InsertRules(client: PoolClient, table: TableInfo, rows: Re
  * schema wajib dimuat pemanggil SEBELUM transaksi dibuka (lihat handler.ts): memuat skema butuh koneksi pool
  * tersendiri, dan kalau dilakukan di dalam transaksi, request paralel bisa saling menunggu koneksi (deadlock pool).
  */
-export async function executeTableRequest(client: PoolClient, access: Access, request: TableRequest, schema: SchemaInfo): Promise<PostgrestResult> {
+export async function executeTableRequest(client: NeonTableQuery, access: Access, request: TableRequest, schema: SchemaInfo): Promise<PostgrestResult> {
   const table = getTable(schema, request.table);
   const method = request.method.toUpperCase();
   const write = !["GET", "HEAD"].includes(method);
@@ -837,7 +838,7 @@ export async function executeTableRequest(client: PoolClient, access: Access, re
 const PUBLIC_RPC_PATTERN = /^(d1|d2|d3)_/;
 
 export async function executeRpc(
-  client: PoolClient,
+  client: NeonTableQuery,
   access: Access,
   name: string,
   args: Record<string, unknown>,

@@ -6,11 +6,12 @@
 // Dipanggil dari route app/api/neon/[...path] (browser) dan langsung di proses server (lib/neon/server-fetch.ts).
 import { randomUUID } from "node:crypto";
 import { getPool, withTransaction, type RequestClaims } from "@/lib/neon/db";
+import { withPrismaTransaction, type NeonTableQuery } from "@/lib/neon/prisma";
 import { isStaffOnlyTable } from "@/lib/access-rules";
 import { NEON_API_PATH, NEON_PUBLIC_KEY } from "@/lib/neon/config";
 import { executeRpc, executeTableRequest, PostgrestError, type Access, type PostgrestResult } from "@/lib/neon/postgrest";
 import { AuthError, readAccessToken, refreshSession, signInWithPassword, signUp, updatePassword, userFromClaims, type AccessClaims } from "@/lib/neon/auth";
-import { createSignedPath, getObject, putObject, removeObjects, verifySignedPath } from "@/lib/neon/storage";
+import { createSignedPath, getObject, putObject, removeObjects, resolveObjectPath, verifySignedPath } from "@/lib/neon/storage";
 import { getSchema } from "@/lib/neon/schema";
 
 type ResolvedAccess = Access & { claims?: AccessClaims };
@@ -106,23 +107,21 @@ async function handleRest(request: Request, url: URL, rest: string[]) {
       const args = (request.method === "GET" || request.method === "HEAD"
         ? Object.fromEntries(url.searchParams.entries())
         : ((await readJsonBody(request)) ?? {})) as Record<string, unknown>;
-      const result = await withTransaction(claimsFor(access), (client) => executeRpc(client, access, rest[1], args, request.headers), txOptions);
+      const result = await withPrismaTransaction(claimsFor(access), (client) => executeRpc(client, access, rest[1], args, request.headers), txOptions);
       return postgrestResponse(result);
     }
     if (rest.length !== 1) return json(404, { code: "PGRST125", message: "Invalid path specified in request URL", details: null, hint: null });
     const body = ["POST", "PATCH", "PUT"].includes(request.method) ? await readJsonBody(request) : null;
     // Skema dimuat sebelum transaksi supaya tidak butuh koneksi kedua saat koneksi transaksi sedang dipegang.
     const schema = await getSchema();
-    const result = await withTransaction(claimsFor(access), (client) =>
-      executeTableRequest(client, access, {
-        method: request.method,
-        table: decodeURIComponent(rest[0]),
-        params: url.searchParams,
-        headers: request.headers,
-        body,
-      }, schema),
-      txOptions,
-    );
+    const execute = (client: NeonTableQuery) => executeTableRequest(client, access, {
+      method: request.method,
+      table: target,
+      params: url.searchParams,
+      headers: request.headers,
+      body,
+    }, schema);
+    const result = await withPrismaTransaction(claimsFor(access), execute, txOptions);
     return postgrestResponse(result);
   } catch (error) {
     return databaseError(error);
@@ -214,6 +213,45 @@ function fileResponse(file: { data: Buffer; contentType: string }) {
   return new Response(new Uint8Array(file.data), { status: 200, headers: { "Content-Type": file.contentType, "Cache-Control": "private, max-age=60" } });
 }
 
+const PRIVATE_D3_BUCKETS = new Set(["d3-biometric-face-samples", "d3-ticket-attachments"]);
+
+async function authorizeD3Object(access: ResolvedAccess, bucket: string, objectPath: string, operation: "read" | "write" | "delete") {
+  if (!PRIVATE_D3_BUCKETS.has(bucket) || access.role === "service_role") return;
+  const { key } = resolveObjectPath(bucket, objectPath);
+  const [owner, ticketId] = key.split("/");
+  if (!access.userId) throw new PostgrestError(403, "forbidden", "Akses file ditolak");
+
+  const active = await getPool().query("select 1 from public.b2_register where auth_user_id = $1 and is_active = true limit 1", [access.userId]);
+  if (!active.rowCount) throw new PostgrestError(403, "forbidden", "Akses file ditolak");
+  if (bucket === "d3-biometric-face-samples") {
+    if (owner !== access.userId) throw new PostgrestError(403, "forbidden", "Akses file ditolak");
+    return;
+  }
+  if (operation === "delete" || (operation === "write" && owner !== access.userId)) {
+    throw new PostgrestError(403, "forbidden", "Akses file ditolak");
+  }
+
+  const schema = await getSchema();
+  const params = new URLSearchParams({ select: "id", storage_path: `eq.${key}`, limit: "1" });
+  if (operation === "write") {
+    const own = await getPool().query<{ employee_id: string }>(
+      "select source.employee_id from public.b2_register registration join public.d3_b2_employee_sources source on source.b2_register_id = registration.id where registration.auth_user_id = $1 and registration.is_active = true limit 1",
+      [access.userId],
+    );
+    if (!own.rows[0]) throw new PostgrestError(403, "forbidden", "Akses file ditolak");
+    params.delete("storage_path");
+    params.set("id", `eq.${ticketId}`);
+    params.set("employee_id", `eq.${own.rows[0].employee_id}`);
+  }
+  const result = await withPrismaTransaction(claimsFor(access), (client) => executeTableRequest(client, access, {
+    method: "GET", table: operation === "write" ? "d3_tickets" : "d3_ticket_attachments",
+    params, headers: new Headers(), body: null,
+  }, schema));
+  if (!Array.isArray(result.body) || result.body.length === 0) {
+    throw new PostgrestError(403, "forbidden", "Akses file ditolak");
+  }
+}
+
 async function handleStorage(request: Request, url: URL, rest: string[]) {
   if (rest[0] !== "object") return storageError(404, "not_found", "Endpoint storage belum didukung");
   const [, first, ...remaining] = rest;
@@ -228,7 +266,7 @@ async function handleStorage(request: Request, url: URL, rest: string[]) {
     if (first === "public") {
       const [bucket, ...objectPath] = remaining;
       const publicBuckets = (process.env.NEON_PUBLIC_BUCKETS ?? "").split(",").map((name) => name.trim()).filter(Boolean);
-      if (!publicBuckets.includes(bucket)) return storageError(404, "not_found", "Bucket not found");
+      if (PRIVATE_D3_BUCKETS.has(bucket) || !publicBuckets.includes(bucket)) return storageError(404, "not_found", "Bucket not found");
       return fileResponse(await getObject(bucket, objectPath.join("/")));
     }
 
@@ -239,8 +277,10 @@ async function handleStorage(request: Request, url: URL, rest: string[]) {
       const [bucket, ...objectPath] = remaining;
       const body = ((await readJsonBody(request)) ?? {}) as { expiresIn?: number; paths?: string[] };
       if (!objectPath.length && Array.isArray(body.paths)) {
+        await Promise.all(body.paths.map((path) => authorizeD3Object(access, bucket, path, "read")));
         return json(200, body.paths.map((path) => ({ path, signedURL: createSignedPath(bucket, path, body.expiresIn ?? 60), error: null })));
       }
+      await authorizeD3Object(access, bucket, objectPath.join("/"), "read");
       return json(200, { signedURL: createSignedPath(bucket, objectPath.join("/"), body.expiresIn ?? 60) });
     }
     if (first === "list" && request.method === "POST") return json(200, []);
@@ -250,12 +290,24 @@ async function handleStorage(request: Request, url: URL, rest: string[]) {
 
     if (request.method === "DELETE") {
       const body = ((await readJsonBody(request)) ?? {}) as { prefixes?: string[] };
-      return json(200, await removeObjects(bucket, objectPath ? [objectPath] : body.prefixes ?? []));
+      const paths = objectPath ? [objectPath] : body.prefixes ?? [];
+      await Promise.all(paths.map((path) => authorizeD3Object(access, bucket, path, "delete")));
+      return json(200, await removeObjects(bucket, paths));
     }
-    if (request.method === "GET") return fileResponse(await getObject(bucket, objectPath));
+    if (request.method === "GET") {
+      await authorizeD3Object(access, bucket, objectPath, "read");
+      return fileResponse(await getObject(bucket, objectPath));
+    }
     if (request.method === "POST" || request.method === "PUT") {
+      await authorizeD3Object(access, bucket, objectPath, "write");
       const upload = await readUpload(request);
       const upsert = request.method === "PUT" || request.headers.get("x-upsert") === "true";
+      if (bucket === "d3-ticket-attachments" && upsert) return storageError(403, "forbidden", "Akses file ditolak");
+      if (PRIVATE_D3_BUCKETS.has(bucket)) {
+        const allowed = bucket === "d3-biometric-face-samples" ? ["image/webp", "image/jpeg"] : ["image/webp", "image/jpeg", "image/png"];
+        if (!allowed.includes(upload.contentType) || upload.data.byteLength > 5242880) return storageError(400, "invalid_file", "Jenis atau ukuran file tidak valid");
+        if (bucket === "d3-ticket-attachments" && !/\.(jpe?g|png|webp)$/i.test(objectPath)) return storageError(400, "invalid_file", "Nama file tidak valid");
+      }
       const result = await putObject(bucket, objectPath, upload.data, upload.contentType, upsert);
       if (!result.ok) return storageError(result.status, result.error, result.message);
       return json(200, { Key: result.key, Id: randomUUID(), path: objectPath });

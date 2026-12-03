@@ -868,14 +868,15 @@ end;
 $function$;
 
 CREATE OR REPLACE FUNCTION public.d3_update_b2_employee_profile(p_b2_register_id uuid, p_full_name text, p_email text, p_phone text, p_position_id uuid, p_department_id uuid, p_work_location text)
- RETURNS TABLE(employee_id text)
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'pg_catalog', 'public'
-AS $function$
-declare v_employee_id text; v_d3_employee_id uuid; v_d3_email text;
+returns table(employee_id text)
+language plpgsql
+security definer
+set search_path to 'pg_catalog', 'public'
+as $function$
+declare v_employee_id text; v_d3_employee_id uuid; v_d3_email text; v_current_name text; v_current_location text; v_current_email text; v_status text;
 begin
-  select b2.employee_id, source.employee_id into v_employee_id, v_d3_employee_id
+  select b2.employee_id, source.employee_id, b2.full_name, b2.email, b2.employment_status
+    into v_employee_id, v_d3_employee_id, v_current_name, v_current_email, v_status
   from public.b2_register b2
   join public.d3_b2_employee_sources source on source.b2_register_id = b2.id
   where b2.id = p_b2_register_id and b2.is_active is true
@@ -884,25 +885,38 @@ begin
   if auth.uid() is null or not private.d3_can_manage_employee_profile(v_d3_employee_id) then
     raise exception 'Only HR or the direct manager may update this employee profile' using errcode = '42501';
   end if;
+  if upper(btrim(coalesce(v_status, ''))) in ('RESIGNED', 'TERMINATED') then
+    raise exception 'Employee profile is read-only' using errcode = 'P0001';
+  end if;
   if nullif(btrim(coalesce(p_full_name, '')), '') is null
-     or nullif(btrim(coalesce(p_email, '')), '') is null
      or p_position_id is null or p_department_id is null
      or nullif(btrim(coalesce(p_work_location, '')), '') is null then
     raise exception 'Employee profile fields are incomplete' using errcode = '22023';
+  end if;
+  -- Limits (same as the web form).
+  select employee.work_location into v_current_location from public.d3_employee employee where employee.id = v_d3_employee_id;
+  if btrim(p_full_name) is distinct from btrim(coalesce(v_current_name, '')) and char_length(btrim(p_full_name)) > 55 then
+    raise exception 'Employee name is too long' using errcode = '22001';
+  end if;
+  if char_length(btrim(coalesce(p_phone, ''))) > 20 then
+    raise exception 'Phone is too long' using errcode = '22001';
+  end if;
+  if btrim(p_work_location) not in ('Jakarta', 'Semarang', 'Surabaya', 'Balikpapan')
+     and btrim(p_work_location) is distinct from btrim(coalesce(v_current_location, '')) then
+    raise exception 'Work location is not in the list' using errcode = '22023';
   end if;
   if not exists (select 1 from public.d3_positions where id = p_position_id and department_id = p_department_id) then
     raise exception 'Position does not belong to department' using errcode = '22023';
   end if;
   update public.b2_register
-  set full_name = btrim(p_full_name), email = lower(btrim(p_email)),
-      phone = nullif(btrim(coalesce(p_phone, '')), ''), position_id = p_position_id,
+  set full_name = btrim(p_full_name), phone = nullif(btrim(coalesce(p_phone, '')), ''), position_id = p_position_id,
       departement_id = p_department_id
   where id = p_b2_register_id;
   select employee.email into v_d3_email from public.d3_employee employee where employee.id = v_d3_employee_id;
-  if exists (select 1 from public.d3_employee employee where lower(employee.email) = lower(btrim(p_email)) and employee.id <> v_d3_employee_id) then
+  if exists (select 1 from public.d3_employee employee where lower(employee.email) = lower(btrim(v_current_email)) and employee.id <> v_d3_employee_id) then
     v_d3_email := null;
   else
-    v_d3_email := lower(btrim(p_email));
+    v_d3_email := lower(btrim(v_current_email));
   end if;
   update public.d3_employee
   set full_name = btrim(p_full_name), email = coalesce(v_d3_email, email),

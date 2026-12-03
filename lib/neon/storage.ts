@@ -2,7 +2,7 @@
 // CV & sertifikat D2) disimpan di folder lokal NEON_STORAGE_DIR (default ".neon-storage").
 // Catatan: di hosting serverless (mis. Vercel) folder ini tidak permanen — pakai VPS atau
 // ganti implementasi ini ke object storage (S3/R2/Vercel Blob) sebelum produksi.
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { signToken, verifyToken } from "@/lib/neon/auth";
 
@@ -28,12 +28,13 @@ export function resolveObjectPath(bucket: string, objectPath: string) {
 
 export async function putObject(bucket: string, objectPath: string, data: ArrayBuffer, contentType: string, upsert: boolean) {
   const { full, key } = resolveObjectPath(bucket, objectPath);
-  if (!upsert) {
-    const exists = await stat(full).then(() => true, () => false);
-    if (exists) return { ok: false as const, status: 409, error: "Duplicate", message: "The resource already exists" };
-  }
   await mkdir(path.dirname(full), { recursive: true });
-  await writeFile(full, Buffer.from(data));
+  try {
+    await writeFile(full, Buffer.from(data), { flag: upsert ? "w" : "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return { ok: false as const, status: 409, error: "Duplicate", message: "The resource already exists" };
+    throw error;
+  }
   await writeFile(`${full}.meta.json`, JSON.stringify({ contentType, size: data.byteLength, updatedAt: new Date().toISOString() }));
   return { ok: true as const, key: `${bucket}/${key}` };
 }

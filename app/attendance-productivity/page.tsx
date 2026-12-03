@@ -1,5 +1,6 @@
 "use client";
 
+import { EARLIEST_DATE, localIsoDate, SEARCH_MAX_LENGTH } from "@/lib/input-limits";
 import { useEffect, useMemo, useState } from "react";
 import {
   UsersRound,
@@ -15,8 +16,10 @@ import { SkeletonBlock, SkeletonTable } from "@/components/hrms/Skeleton";
 import AppHeader from "@/components/AppHeader";
 import { useLanguage } from "@/components/i18n/LanguageProvider";
 import LocationMapPreview from "@/components/attendance/LocationMapPreview";
-import TablePagination from "@/components/hrms/TablePagination";
-import { badgeClass, cardClass, inputClass, labelClass, pageTitleClass, searchInputClass, tableClass, type BadgeTone, pageBgClass } from "@/components/ui/styles";
+import TablePagination, { DEFAULT_TABLE_PAGE_SIZE } from "@/components/hrms/TablePagination";
+import DatePicker from "@/components/ui/DatePicker";
+import { useStableTableHeight } from "@/components/hrms/useStableTableHeight";
+import { badgeClass, buttonClass, cardClass, inputClass, labelClass, pageTitleClass, searchInputClass, tableClass, type BadgeTone, pageBgClass, pageContainerClass } from "@/components/ui/styles";
 
 // Small caption above a card title or stat value.
 const cardEyebrowClass = "text-xs font-semibold text-slate-500";
@@ -92,15 +95,27 @@ function recentAttendanceRange() {
 export default function AttendanceProductivityPage() {
   const { t, language } = useLanguage();
   const locale = language === "id" ? "id-ID" : "en-GB";
+  const formatAttendanceDate = (value: string) => {
+    const parsed = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00` : value);
+    return Number.isNaN(parsed.getTime())
+      ? value
+      : parsed.toLocaleDateString(locale, {
+          timeZone: "Asia/Jakarta",
+          day: "numeric",
+          month: "long",
+          year: "numeric",
+        });
+  };
   const copy = language === "id" ? {
-    clockInLabel: "Jam masuk", clockOutLabel: "Jam pulang", restricted: "Fitur ini hanya dapat diakses oleh HR atau Manajer.", accessRequired: "Akses dashboard memerlukan akun HRMS yang telah dipetakan ke data karyawan.", loadFailed: "Data kehadiran belum dapat dimuat. Coba kembali atau hubungi HR Admin.", connectionFailed: "Terjadi kesalahan saat menghubungkan ke Supabase.", sessionMissing: "Sesi login tidak ditemukan. Silakan login kembali.", accountMissing: "Akun belum dipetakan ke role HRMS. Hubungi HR Admin.", productivityRestricted: "Fitur Presensi & Produktivitas hanya dapat diakses oleh HR atau Manajer.", employee: "Karyawan", title: "Presensi & Produktivitas", description: "Pantau ringkasan kehadiran dan informasi produktivitas karyawan", from: "Dari", until: "Sampai", search: "Cari nama, NIP, departemen...", totalData: "Total data", attendanceRecords: "Catatan kehadiran", present: "Hadir", attendanceRecorded: "Kehadiran tercatat", underSeven: "Di bawah 7 jam", durationBelow: "Durasi belum memenuhi minimum", absent: "Tidak hadir", noAttendance: "Tidak ada kehadiran", leave: "Izin / cuti", leaveData: "Data izin atau cuti", workTrend: "Tren jam kerja", averageDaily: "Rata-rata jam kerja per hari", followsDate: "Periode mengikuti filter tanggal di atas.", noWorkHours: "Belum ada data jam kerja untuk periode ini.", productivityComparison: "Perbandingan produktivitas", averagePerEmployee: "Rata-rata per karyawan", sortedAverage: "Diurutkan berdasarkan jam kerja rata-rata.", noData: "Belum ada data.", history: "Riwayat kehadiran", found: "data ditemukan pada periode terpilih", loading: "Memuat data dari Supabase...", unavailable: "Data kehadiran belum tersedia", noResults: "Tidak terdapat data pada periode atau pencarian yang dipilih.", date: "Tanggal", status: "Status", clock: "Clock in / out", workHours: "Jam kerja", in: "Masuk", out: "Pulang", attendanceDetail: "Detail kehadiran", notAvailable: "Tidak tersedia", notYetAvailable: "Belum tersedia", productivityInfo: "Informasi produktivitas", flexibleDuration: "Penilaian durasi fleksibel: presensi memenuhi target jika total jam kerja minimal 7 jam.", meetsSeven: "MEMENUHI 7 JAM", belowSeven: "DI BAWAH 7 JAM", information: "Informasi", disclaimer: "Data presensi digunakan sebagai informasi monitoring dan tidak digunakan untuk menyimpulkan performa karyawan.", loadingData: "Memuat data kehadiran karyawan dari Supabase...", noDataTitle: "Tidak ada data presensi", noDataDescription: "Tidak ada data yang cocok dengan kriteria filter atau pencarian Anda.",
+    clockInLabel: "Jam masuk", clockOutLabel: "Jam pulang", restricted: "Fitur ini hanya dapat diakses oleh HR atau Manajer.", accessRequired: "Akses dashboard memerlukan akun HRMS yang telah dipetakan ke data karyawan.", loadFailed: "Data kehadiran belum dapat dimuat. Coba kembali atau hubungi HR Admin.", connectionFailed: "Terjadi kesalahan saat menghubungkan ke Supabase.", sessionMissing: "Sesi login tidak ditemukan. Silakan login kembali.", accountMissing: "Akun belum dipetakan ke role HRMS. Hubungi HR Admin.", productivityRestricted: "Fitur Presensi & Produktivitas hanya dapat diakses oleh HR atau Manajer.", employee: "Karyawan", title: "Presensi & Produktivitas", description: "Pantau ringkasan kehadiran dan informasi produktivitas karyawan", from: "Dari", until: "Sampai", clearFilter: "Reset filter", search: "Cari nama, NIP, departemen...", totalData: "Total data", attendanceRecords: "Catatan kehadiran", present: "Hadir", attendanceRecorded: "Kehadiran tercatat", underSeven: "Di bawah 7 jam", durationBelow: "Durasi belum memenuhi minimum", absent: "Tidak hadir", noAttendance: "Tidak ada kehadiran", leave: "Izin / cuti", leaveData: "Data izin atau cuti", workTrend: "Tren jam kerja", averageDaily: "Rata-rata jam kerja per hari", followsDate: "Periode mengikuti filter tanggal di atas.", noWorkHours: "Belum ada data jam kerja untuk periode ini.", productivityComparison: "Perbandingan produktivitas", averagePerEmployee: "Rata-rata per karyawan", sortedAverage: "Diurutkan berdasarkan jam kerja rata-rata.", noData: "Belum ada data.", history: "Riwayat kehadiran", found: "data ditemukan pada periode terpilih", loading: "Memuat data dari Supabase...", unavailable: "Data kehadiran belum tersedia", noResults: "Tidak terdapat data pada periode atau pencarian yang dipilih.", date: "Tanggal", status: "Status", clock: "Clock in / out", workHours: "Jam kerja", in: "Masuk", out: "Pulang", attendanceDetail: "Detail kehadiran", notAvailable: "Tidak tersedia", notYetAvailable: "Belum tersedia", productivityInfo: "Informasi produktivitas", flexibleDuration: "Penilaian durasi fleksibel: presensi memenuhi target jika total jam kerja minimal 7 jam.", meetsSeven: "MEMENUHI 7 JAM", belowSeven: "DI BAWAH 7 JAM", information: "Informasi", disclaimer: "Data presensi digunakan sebagai informasi monitoring dan tidak digunakan untuk menyimpulkan performa karyawan.", loadingData: "Memuat data kehadiran karyawan dari Supabase...", noDataTitle: "Tidak ada data presensi", noDataDescription: "Tidak ada data yang cocok dengan kriteria filter atau pencarian Anda.",
   } : {
-    clockInLabel: "Clock in", clockOutLabel: "Clock out", restricted: "This feature is only available to HR or Managers.", accessRequired: "This dashboard requires an HRMS account mapped to employee data.", loadFailed: "Attendance data could not be loaded. Please try again or contact an HR Admin.", connectionFailed: "An error occurred while connecting to Supabase.", sessionMissing: "No login session was found. Please sign in again.", accountMissing: "This account has not been mapped to an HRMS role. Contact an HR Admin.", productivityRestricted: "Attendance & Productivity is only available to HR or Managers.", employee: "Employee", title: "Attendance & Productivity", description: "Monitor employee attendance summaries and productivity information", from: "From", until: "To", search: "Search by name, employee ID, or department...", totalData: "Total data", attendanceRecords: "Attendance records", present: "Present", attendanceRecorded: "Recorded attendance", underSeven: "Under 7 hours", durationBelow: "Duration below the minimum", absent: "Absent", noAttendance: "No attendance", leave: "Leave", leaveData: "Leave records", workTrend: "Work-hour trend", averageDaily: "Average work hours per day", followsDate: "The period follows the selected date filter.", noWorkHours: "No work-hour data for this period.", productivityComparison: "Productivity comparison", averagePerEmployee: "Average per employee", sortedAverage: "Sorted by average work hours.", noData: "No data yet.", history: "Attendance history", found: "records found for the selected period", loading: "Loading data from Supabase...", unavailable: "Attendance data is not available yet", noResults: "There is no data for the selected period or search.", date: "Date", status: "Status", clock: "Clock in / out", workHours: "Work hours", in: "In", out: "Out", attendanceDetail: "Attendance details", notAvailable: "Not available", notYetAvailable: "Not available yet", productivityInfo: "Productivity information", flexibleDuration: "Flexible duration assessment: attendance meets the target when total work hours reach at least seven hours.", meetsSeven: "MEETS 7 HOURS", belowSeven: "UNDER 7 HOURS", information: "Information", disclaimer: "Attendance data is used for monitoring information and is not used to conclude employee performance.", loadingData: "Loading employee attendance data from Supabase...", noDataTitle: "No attendance data", noDataDescription: "No data matches your current filter or search.",
+    clockInLabel: "Clock in", clockOutLabel: "Clock out", restricted: "This feature is only available to HR or Managers.", accessRequired: "This dashboard requires an HRMS account mapped to employee data.", loadFailed: "Attendance data could not be loaded. Please try again or contact an HR Admin.", connectionFailed: "An error occurred while connecting to Supabase.", sessionMissing: "No login session was found. Please sign in again.", accountMissing: "This account has not been mapped to an HRMS role. Contact an HR Admin.", productivityRestricted: "Attendance & Productivity is only available to HR or Managers.", employee: "Employee", title: "Attendance & Productivity", description: "Monitor employee attendance summaries and productivity information", from: "From", until: "To", clearFilter: "Clear filter", search: "Search by name, employee ID, or department...", totalData: "Total data", attendanceRecords: "Attendance records", present: "Present", attendanceRecorded: "Recorded attendance", underSeven: "Under 7 hours", durationBelow: "Duration below the minimum", absent: "Absent", noAttendance: "No attendance", leave: "Leave", leaveData: "Leave records", workTrend: "Work-hour trend", averageDaily: "Average work hours per day", followsDate: "The period follows the selected date filter.", noWorkHours: "No work-hour data for this period.", productivityComparison: "Productivity comparison", averagePerEmployee: "Average per employee", sortedAverage: "Sorted by average work hours.", noData: "No data yet.", history: "Attendance history", found: "records found for the selected period", loading: "Loading data from Supabase...", unavailable: "Attendance data is not available yet", noResults: "There is no data for the selected period or search.", date: "Date", status: "Status", clock: "Clock in / out", workHours: "Work hours", in: "In", out: "Out", attendanceDetail: "Attendance details", notAvailable: "Not available", notYetAvailable: "Not available yet", productivityInfo: "Productivity information", flexibleDuration: "Flexible duration assessment: attendance meets the target when total work hours reach at least seven hours.", meetsSeven: "MEETS 7 HOURS", belowSeven: "UNDER 7 HOURS", information: "Information", disclaimer: "Attendance data is used for monitoring information and is not used to conclude employee performance.", loadingData: "Loading employee attendance data from Supabase...", noDataTitle: "No attendance data", noDataDescription: "No data matches your current filter or search.",
   };
   const [attendances, setAttendances] = useState<AttendanceRecord[]>([]);
   const [selectedItem, setSelectedItem] = useState<AttendanceRecord | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [tablePage, setTablePage] = useState(1);
+  const [tablePageSize, setTablePageSize] = useState<number>(DEFAULT_TABLE_PAGE_SIZE);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
   const [appRole, setAppRole] = useState<AppRole | null>(null);
@@ -311,10 +326,10 @@ export default function AttendanceProductivityPage() {
       return matchesSearch && matchesDate;
     });
   }, [attendances, searchQuery, startDate, endDate]);
-  const [tablePageSize, setTablePageSize] = useState(10);
   const totalPages = Math.max(1, Math.ceil(filteredData.length / tablePageSize));
   const currentPage = Math.min(tablePage, totalPages);
   const paginatedData = filteredData.slice((currentPage - 1) * tablePageSize, currentPage * tablePageSize);
+  const tableAreaAttach = useStableTableHeight({ pageSize: tablePageSize, rowCount: paginatedData.length, ready: !loading, fallbackRowHeight: 69 });
 
   const summary = useMemo(() => {
     const present = filteredData.filter(
@@ -382,8 +397,8 @@ export default function AttendanceProductivityPage() {
       <AppHeader pageTitle={t("attendanceProductivity")} />
 
       {/* PAGE TITLE */}
-      <section className="px-4 pt-6 sm:px-6">
-        <div className="mx-auto max-w-[1600px]">
+      <section className={`${pageContainerClass} pt-6`}>
+        <div>
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
             <div>
               <h1 className={pageTitleClass.title}>
@@ -415,19 +430,16 @@ export default function AttendanceProductivityPage() {
                   {copy.from}
                 </label>
 
-                <div className="relative">
-                  <CalendarDays
-                    size={14}
-                    className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
-                  />
-
-                  <input
-                    type="date"
-                    value={startDate}
-                    onChange={(e) => { setStartDate(e.target.value); setTablePage(1); }}
-                    className={inputClass("pl-10 text-xs")}
-                  />
-                </div>
+                <DatePicker
+                  ariaLabel={copy.from}
+                  className="w-full sm:w-44"
+                  triggerClassName={inputClass("text-xs")}
+                  clearable={false}
+                  min={EARLIEST_DATE}
+                  max={endDate || localIsoDate()}
+                  value={startDate}
+                  onChange={(next) => { if (next) { setStartDate(next); setTablePage(1); } }}
+                />
               </div>
 
               <div>
@@ -435,20 +447,27 @@ export default function AttendanceProductivityPage() {
                   {copy.until}
                 </label>
 
-                <div className="relative">
-                  <CalendarDays
-                    size={14}
-                    className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
-                  />
-
-                  <input
-                    type="date"
-                    value={endDate}
-                    onChange={(e) => { setEndDate(e.target.value); setTablePage(1); }}
-                    className={inputClass("pl-10 text-xs")}
-                  />
-                </div>
+                <DatePicker
+                  ariaLabel={copy.until}
+                  className="w-full sm:w-44"
+                  triggerClassName={inputClass("text-xs")}
+                  clearable={false}
+                  min={startDate || EARLIEST_DATE}
+                  max={localIsoDate()}
+                  value={endDate}
+                  onChange={(next) => { if (next) { setEndDate(next); setTablePage(1); } }}
+                />
               </div>
+
+              {(startDate !== localIsoDate() || endDate !== localIsoDate() || searchQuery) && (
+                <button
+                  type="button"
+                  onClick={() => { const today = localIsoDate(); setStartDate(today); setEndDate(today); setSearchQuery(""); setTablePage(1); }}
+                  className={buttonClass("secondary")}
+                >
+                  {copy.clearFilter}
+                </button>
+              )}
             </div>
 
             <div className="relative w-full xl:w-72">
@@ -458,6 +477,7 @@ export default function AttendanceProductivityPage() {
 
               <input
                 type="text"
+                maxLength={SEARCH_MAX_LENGTH}
                 placeholder={copy.search}
                 value={searchQuery}
                 onChange={(e) => { setSearchQuery(e.target.value); setTablePage(1); }}
@@ -468,7 +488,7 @@ export default function AttendanceProductivityPage() {
         </div>
       </section>
 
-      <main className="mx-auto max-w-[1600px] px-4 py-6 sm:px-6">
+      <main className={`${pageContainerClass} py-6`}>
         {/* SUMMARY CARDS */}
         <div className="grid grid-cols-2 gap-4 xl:grid-cols-5">
           {/* Total Data */}
@@ -593,7 +613,7 @@ export default function AttendanceProductivityPage() {
             <div className="flex items-start justify-between gap-3">
               <div><p className={cardEyebrowClass}>{copy.workTrend}</p><h2 className="mt-1 text-lg font-bold text-slate-900">{copy.averageDaily}</h2><p className="mt-1 text-xs text-slate-500">{copy.followsDate}</p></div><TrendingUp size={19} className="shrink-0 text-slate-400" />
             </div>
-            {productivitySeries.daily.length === 0 ? <div className="mt-6 flex h-48 items-center justify-center rounded-lg border border-dashed border-slate-300 text-xs text-slate-500">{copy.noWorkHours}</div> : <div className="mt-6 flex h-52 items-end gap-2 border-b border-l border-slate-200 px-3 pb-0 pt-4">{productivitySeries.daily.map((point) => { const max = Math.max(...productivitySeries.daily.map((item) => item.hours), 7); const height = Math.max((point.hours / max) * 100, 4); return <div key={point.date} className="group flex h-full min-w-7 flex-1 flex-col items-center justify-end gap-1"><span className="text-[10px] font-bold text-slate-600 opacity-0 transition group-hover:opacity-100">{point.hours.toFixed(1)}{language === "id" ? "j" : "h"}</span><div className="w-full rounded-t-md bg-[#3B6FF5] transition group-hover:bg-blue-700" style={{ height: `${height}%` }} /><span className="text-[10px] text-slate-500">{point.date.slice(5)}</span></div> })}</div>}
+            {productivitySeries.daily.length === 0 ? <div className="mt-6 flex h-48 items-center justify-center rounded-lg border border-dashed border-slate-300 text-xs text-slate-500">{copy.noWorkHours}</div> : <div className="mt-6 flex h-52 items-end gap-2 border-b border-l border-slate-200 px-3 pb-0 pt-4">{productivitySeries.daily.map((point) => { const max = Math.max(...productivitySeries.daily.map((item) => item.hours), 7); const height = Math.max((point.hours / max) * 100, 4); return <div key={point.date} className="group flex h-full min-w-7 flex-1 flex-col items-center justify-end gap-1"><span className="text-[10px] font-bold text-slate-600 opacity-0 transition group-hover:opacity-100">{point.hours.toFixed(1)}{language === "id" ? "j" : "h"}</span><div className="w-full rounded-t-md bg-[#3B6FF5] transition group-hover:bg-blue-700" style={{ height: `${height}%` }} /><span className="text-[10px] text-slate-500">{formatAttendanceDate(point.date)}</span></div> })}</div>}
           </div>
           <div className={`${cardClass} p-5`}>
             <p className={cardEyebrowClass}>{copy.productivityComparison}</p><h2 className="mt-1 text-lg font-bold text-slate-900">{copy.averagePerEmployee}</h2><p className="mt-1 text-xs text-slate-500">{copy.sortedAverage}</p>
@@ -617,10 +637,11 @@ export default function AttendanceProductivityPage() {
               </div>
             </div>
 
+            <div ref={tableAreaAttach} className="flex flex-col">
             {loading ? (
-              <SkeletonTable rows={8} columns={6} />
+              <SkeletonTable rows={tablePageSize} columns={6} />
             ) : filteredData.length === 0 ? (
-              <div className="flex min-h-[250px] items-center justify-center p-6 text-center">
+              <div className="flex min-h-[250px] flex-1 items-center justify-center p-6 text-center">
                 <div>
                   <CalendarDays
                     size={32}
@@ -686,7 +707,7 @@ export default function AttendanceProductivityPage() {
                           </td>
 
                           <td className={`${tableClass.cell} font-medium`}>
-                            {row.date}
+                            {formatAttendanceDate(row.date)}
                           </td>
 
                           <td className={tableClass.cell}>
@@ -723,7 +744,8 @@ export default function AttendanceProductivityPage() {
                 </table>
               </div>
             )}
-            <TablePagination page={currentPage} pageSize={tablePageSize} totalItems={filteredData.length} onPageChange={setTablePage} onPageSizeChange={setTablePageSize} />
+            </div>
+            <TablePagination page={currentPage} pageSize={tablePageSize} totalItems={filteredData.length} onPageChange={setTablePage} onPageSizeChange={(size) => { setTablePageSize(size); setTablePage(1); }} />
           </div>
 
           {/* DETAIL */}
@@ -754,7 +776,7 @@ export default function AttendanceProductivityPage() {
               <div className="mt-4 space-y-3">
                 <DetailRow
                   label={copy.date}
-                  value={selectedItem.date}
+                  value={formatAttendanceDate(selectedItem.date)}
                 />
 
                 <DetailRow

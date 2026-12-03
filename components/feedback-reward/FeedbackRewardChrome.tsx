@@ -35,14 +35,13 @@ export function FeedbackRewardTabs({ active }: { active: Tab }) {
   );
 }
 
-export function FeedbackRewardHeader({ eyebrow, title, description, backHref, backLabel, action }: { eyebrow?: ReactNode; title: ReactNode; description: ReactNode; backHref?: string; backLabel?: ReactNode; action?: ReactNode }) {
+export function FeedbackRewardHeader({ title, description, backHref, backLabel, action }: { title: ReactNode; description: ReactNode; backHref?: string; backLabel?: ReactNode; action?: ReactNode }) {
   return (
     <header className="space-y-4">
       {backHref && backLabel && <BackLink href={backHref}>{backLabel}</BackLink>}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="max-w-3xl">
-          {eyebrow && <p className={pageTitleClass.eyebrow}>{eyebrow}</p>}
-          <h1 className={`mt-1 ${pageTitleClass.title}`}>{title}</h1>
+          <h1 className={pageTitleClass.title}>{title}</h1>
           <p className={pageTitleClass.subtitle}>{description}</p>
         </div>
         {action && <div className="shrink-0">{action}</div>}

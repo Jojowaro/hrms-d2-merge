@@ -101,8 +101,7 @@ export default async function EmployeeStatusPage({ params }: EmployeeStatusPageP
         <BackLink href={`/employees/${encodeURIComponent(employee.employee_id)}`}>{copy.back}</BackLink>
 
         <header>
-          <p className={pageTitleClass.eyebrow}>{copy.eyebrow}</p>
-          <h1 className={`mt-1 ${pageTitleClass.title}`}>{copy.title}</h1>
+          <h1 className={pageTitleClass.title}>{copy.title}</h1>
           <p className={pageTitleClass.subtitle}>{copy.description}</p>
         </header>
 

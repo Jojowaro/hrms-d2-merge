@@ -54,6 +54,15 @@ export const cardClass = "rounded-2xl border border-slate-200 bg-white shadow-xs
 // CCR pages (bg-[#F8FAFC]), so the white top bar and cards stand out from the page.
 export const pageBgClass = "bg-[#F8FAFC]";
 
+// BUG-D3-035: every D3 page uses the same content width and side padding, so
+// the gap left and right of the content stays the same on every page when the
+// browser is zoomed out or the screen is wide.
+// pageContainerClass: for pages that pad inside their own container.
+// shellContentClass: for pages inside HrmsShell, whose <main> already pads
+// px-4 sm:px-6 lg:px-8, so 1376px = 1440px minus the two 32px paddings.
+export const pageContainerClass = "mx-auto w-full max-w-[1440px] px-4 sm:px-6 lg:px-8";
+export const shellContentClass = "mx-auto w-full max-w-[1376px]";
+
 export type BadgeTone = "blue" | "green" | "amber" | "red" | "slate" | "violet";
 
 const badgeTones: Record<BadgeTone, string> = {

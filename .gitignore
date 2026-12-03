@@ -140,3 +140,6 @@ laporan_*.md
 database/neon/*data*.sql
 neon.env
 .neon-storage/
+
+# Prisma Client generated from the D1 schema
+/lib/generated/prisma/

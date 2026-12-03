@@ -11,9 +11,10 @@ interface HrmsShellProps {
   userRole?: D3AppRole | null;
   pageTitle?: string;
   contentClassName?: string;
+  feedbackLoading?: boolean;
 }
 
-export default function HrmsShell({ children, userEmail, userRole, pageTitle = "Employee Profile Management", contentClassName }: HrmsShellProps) {
+export default function HrmsShell({ children, userEmail, userRole, pageTitle = "Employee Profile Management", contentClassName, feedbackLoading = false }: HrmsShellProps) {
   const { t } = useLanguage();
   const localizedPageTitle = pageTitleKey(pageTitle) ? t(pageTitleKey(pageTitle)!) : pageTitle;
   // AppShell already owns the shared sidebar and header region for every D3 route.
@@ -22,7 +23,7 @@ export default function HrmsShell({ children, userEmail, userRole, pageTitle = "
   void userRole;
 
   return (
-    <div className={`min-h-screen ${pageBgClass} font-sans text-slate-800`}>
+    <div data-feedback-shell={feedbackLoading || undefined} className={`${feedbackLoading ? "relative " : ""}min-h-screen ${pageBgClass} font-sans text-slate-800`}>
       <AppHeader pageTitle={localizedPageTitle} />
       <main className={contentClassName ?? "px-4 py-6 sm:px-6 lg:px-8 lg:py-8"}>{children}</main>
     </div>

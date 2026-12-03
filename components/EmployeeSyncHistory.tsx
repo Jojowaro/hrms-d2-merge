@@ -1,6 +1,7 @@
 "use client";
 
 import { useLanguage } from "@/components/i18n/LanguageProvider";
+import { useRef } from "react";
 import { badgeClass, type BadgeTone } from "@/components/ui/styles";
 
 interface EmployeeSyncHistoryItem {
@@ -58,11 +59,15 @@ function eventTone(kind: string): BadgeTone {
 
 export default function EmployeeSyncHistory({ events }: { events: EmployeeSyncHistoryItem[] }) {
   const { language } = useLanguage();
+  const dialog = useRef<HTMLDialogElement>(null);
   const copy = language === "id" ? { title: "Riwayat sinkronisasi pegawai", description: "Data baru dari registrasi B2 dengan status PROVISIONED disinkronkan otomatis.", empty: "Belum ada riwayat sinkronisasi." } : { title: "Employee synchronization history", description: "New B2 registration data with PROVISIONED status is synchronized automatically.", empty: "No synchronization history yet." };
   return (
+    <>
+    <button type="button" onClick={() => dialog.current?.showModal()} className="mt-5 rounded-xl border border-slate-200 bg-white px-5 py-4 text-sm font-bold text-blue-700 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-600">{copy.title}</button>
+    <dialog ref={dialog} aria-labelledby="sync-history-title" className="m-auto max-h-[85vh] w-[calc(100%-2rem)] max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl backdrop:bg-slate-900/50 sm:p-6">
     <section>
       <div>
-        <h2 className="text-sm font-bold text-slate-900">{copy.title}</h2>
+        <div className="flex items-start justify-between gap-4"><h2 id="sync-history-title" className="text-sm font-bold text-slate-900">{copy.title}</h2><button type="button" onClick={() => dialog.current?.close()} className="rounded-lg border border-slate-200 px-3 py-1 text-sm font-semibold text-slate-700 focus-visible:outline-2 focus-visible:outline-blue-600">{language === "id" ? "Tutup" : "Close"}</button></div>
         <p className="mt-1 text-xs text-slate-500">{copy.description}</p>
       </div>
       {events.length === 0 ? (
@@ -81,5 +86,7 @@ export default function EmployeeSyncHistory({ events }: { events: EmployeeSyncHi
         </ul>
       )}
     </section>
+    </dialog>
+    </>
   );
 }

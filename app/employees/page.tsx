@@ -1,13 +1,14 @@
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import EmployeeSyncHistory from "@/components/EmployeeSyncHistory";
 import EmployeeTable from "@/components/EmployeeTable";
 import HrmsShell from "@/components/hrms/HrmsShell";
 import type { EmployeeListItem } from "@/types/employee";
 import { getD3AppRole } from "@/utils/employee-access";
 import { createClient } from "@/utils/supabase/server";
+import { LocalizedText } from "@/components/i18n/LocalizedText";
 import { localizedCopy } from "@/lib/i18n-copy";
 import { pageMetadata } from "@/lib/page-metadata";
-import { badgeClass, cardClass, pageTitleClass } from "@/components/ui/styles";
+import { badgeClass, cardClass, pageTitleClass, shellContentClass } from "@/components/ui/styles";
 
 export const generateMetadata = () => pageMetadata("employeeDirectory");
 
@@ -48,6 +49,36 @@ export default async function EmployeesPage() {
   }
 
   const userRole = await getD3AppRole(supabase, user.id);
+  if (!userRole) notFound();
+
+  if (userRole === "EMPLOYEE") {
+    const { data: ownProfile, error: ownProfileError } = await supabase
+      .from("b2_register")
+      .select("employee_id")
+      .eq("auth_user_id", user.id)
+      .eq("is_active", true)
+      .maybeSingle();
+
+    if (ownProfileError) {
+      return (
+        <HrmsShell userEmail={user.email} userRole={userRole}>
+          <section className="mx-auto max-w-7xl rounded-2xl border border-red-200 bg-white p-6 text-red-700">
+            {copy.loadFailed}
+          </section>
+        </HrmsShell>
+      );
+    }
+    if (ownProfile?.employee_id?.trim()) {
+      redirect(`/employees/${encodeURIComponent(ownProfile.employee_id)}`);
+    }
+    return (
+      <HrmsShell userEmail={user.email} userRole={userRole}>
+        <section className="mx-auto max-w-7xl rounded-2xl border border-amber-200 bg-white p-6 text-slate-700">
+          <LocalizedText id="Akun Anda belum terhubung dengan Employee ID. Silakan hubungi HR Admin." en="Your account is not linked to an Employee ID. Please contact HR Admin." />
+        </section>
+      </HrmsShell>
+    );
+  }
   const [employeesResult, positionsResult, departmentsResult, hiddenEmployeesResult, sourcesResult, eventsResult] = await Promise.all([
     supabase
       .from("b2_register")
@@ -128,9 +159,9 @@ export default async function EmployeesPage() {
 
   return (
     <HrmsShell userEmail={user.email} userRole={userRole}>
-      <section className="mx-auto w-full max-w-[1240px]">
+      <section className={shellContentClass}>
         <header className="mb-6 flex items-start justify-between gap-4">
-          <div><p className={pageTitleClass.eyebrow}>{copy.eyebrow}</p><h1 className={`mt-1 ${pageTitleClass.title}`}>{copy.directory}</h1><p className={`max-w-2xl ${pageTitleClass.subtitle}`}>{copy.description}</p></div>
+          <div><h1 className={pageTitleClass.title}>{copy.directory}</h1><p className={`max-w-2xl ${pageTitleClass.subtitle}`}>{copy.description}</p></div>
         </header>
 
         <div className={`flex min-h-[104px] items-center gap-4 px-5 py-4 sm:px-6 ${cardClass}`}>
@@ -138,7 +169,7 @@ export default async function EmployeesPage() {
           <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="truncate text-base font-bold leading-6 text-slate-900">{profileName}</p><span className={badgeClass("green")}>{copy.active}</span></div><p className="mt-1 text-xs font-semibold text-blue-700">{profileRole}</p></div>
         </div>
 
-        {userRole === "HR" && <details className={`mt-5 ${cardClass}`}><summary className="cursor-pointer list-none rounded-2xl px-5 py-4 text-sm font-bold text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3B6FF5]/40">{copy.syncHistory} <span className="ml-1 text-xs font-normal text-slate-500">{copy.open}</span></summary><div className="border-t border-slate-100 p-5"><EmployeeSyncHistory events={eventsResult.data ?? []} /></div></details>}
+        {userRole === "HR" && <EmployeeSyncHistory events={eventsResult.data ?? []} />}
 
         {employees.length === 0 ? (
           <div className="mt-5 rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-slate-500">

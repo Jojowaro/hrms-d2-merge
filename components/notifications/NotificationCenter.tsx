@@ -30,6 +30,7 @@ export type NotificationSource = {
   /** Module name shown above the source's notifications. */
   label: string;
   items: CenterNotification[];
+  unreadCount?: number;
   onReadAll?: () => void;
   onRefresh?: () => void;
   isLoading?: boolean;
@@ -99,7 +100,7 @@ export function NotificationBell() {
     const list = Object.values(all).filter((source) => !(source.key === "d4-cache" && all.d4));
     return list.sort((a, b) => SOURCE_ORDER.indexOf(a.key) - SOURCE_ORDER.indexOf(b.key));
   }, [all]);
-  const count = sources.reduce((total, source) => total + source.items.length, 0);
+  const count = sources.reduce((total, source) => total + (source.unreadCount ?? source.items.length), 0);
   const isLoading = sources.some((source) => source.isLoading);
 
   const [open, setOpen] = useState(false);

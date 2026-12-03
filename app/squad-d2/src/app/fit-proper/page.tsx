@@ -185,10 +185,6 @@ function FitProperContent() {
   }, [router]);
 
   // Derived role permission
-  // Web gabungan (aturan D2 yang diketik pengguna): HR Recruiter sama dengan HR Manager, kecuali keputusan
-  // Lolos/Tolak di halaman ini. Jadi pengelolaan kriteria & ambang batas terbuka untuk semua staf HR yang bisa
-  // membuka halaman ini (akses halaman sudah dibatasi HR & Manager di proxy); keputusan tetap khusus HR Manager.
-  const canManageCriteria = Boolean(currentUser);
   const isManager = useMemo(() => {
     return isHRManager(currentUser?.role, currentUser?.email);
   }, [currentUser]);
@@ -244,7 +240,10 @@ function FitProperContent() {
         if (res.ok) {
           const json = await res.json();
           if (json.success && Array.isArray(json.data) && json.data.length > 0) {
-            if (isMounted) setCandidate(json.data[0]);
+            if (isMounted) {
+              setCandidate(json.data[0]);
+              setIsLoadingCandidate(false);
+            }
             return;
           }
         }
@@ -258,6 +257,7 @@ function FitProperContent() {
           id: candidateId,
           job_id: 'default-job',
           full_name: 'Rusdi',
+          gender: 'Male',
           email: 'rusdi.andima@example.com',
           phone_number: '+62 812-3456-7890',
           registration_way: 'recommendation-based',
@@ -550,6 +550,15 @@ function FitProperContent() {
     return 'Spesialis Backend dengan keahlian Node.js, optimasi query PostgreSQL, arsitektur microservices, dan perancangan REST API berskala besar.';
   }, [candidate?.skills, candidate?.rejection_reason]);
 
+  const candidateGender = useMemo(() => {
+    if (candidate?.gender) return candidate.gender;
+    const rReason = candidate?.rejection_reason || '';
+    if (rReason.includes('Gender: ')) {
+      return rReason.split('Gender: ')[1]?.split(' | ')[0]?.trim() || '-';
+    }
+    return '-';
+  }, [candidate?.gender, candidate?.rejection_reason]);
+
   // Combined Rejected History (All previous applications + current rejection if rejected)
   const allRejectedHistory = useMemo(() => {
     let list: any[] = [];
@@ -559,21 +568,37 @@ function FitProperContent() {
 
     if (candidate?.status === 'rejected' || candidate?.stage === 'rejected') {
       const currentReason = candidate.rejection_reason || 'Kandidat belum memenuhi kualifikasi standar posisi.';
-      const alreadyIncluded = list.some(
-        (item) => item.candidate_id === candidate.id || (item.rejection_reason && item.rejection_reason === currentReason)
-      );
-      if (!alreadyIncluded) {
-        list.unshift({
-          id: `hist-curr-${candidate.id}`,
-          candidate_id: candidate.id,
-          email: candidate.email,
-          full_name: candidate.full_name,
-          job_title: candidateRole,
+      const currentStage = candidate.rejected_at_stage || null;
+      const existingIdx = list.findIndex((item) => item.candidate_id === candidate.id);
+
+      if (existingIdx !== -1) {
+        // Ensure the matching candidate row in the table always displays the actual rejection reason, stage, and REJECTED badge
+        const existingItem = list[existingIdx];
+        list[existingIdx] = {
+          ...existingItem,
+          job_title: existingItem.job_title || candidateRole,
           status: 'REJECTED',
           rejection_reason: currentReason,
-          application_date: candidate.updated_at || candidate.created_at || new Date().toISOString(),
-          is_read_only: true,
-        });
+          rejected_at_stage: currentStage || existingItem.rejected_at_stage || null,
+        };
+      } else {
+        const alreadyHasExactReason = list.some(
+          (item) => item.status === 'REJECTED' && item.rejection_reason && item.rejection_reason === currentReason
+        );
+        if (!alreadyHasExactReason) {
+          list.unshift({
+            id: `hist-curr-${candidate.id}`,
+            candidate_id: candidate.id,
+            email: candidate.email,
+            full_name: candidate.full_name,
+            job_title: candidateRole,
+            status: 'REJECTED',
+            rejection_reason: currentReason,
+            rejected_at_stage: currentStage,
+            application_date: candidate.updated_at || candidate.created_at || new Date().toISOString(),
+            is_read_only: true,
+          });
+        }
       }
     }
 
@@ -604,7 +629,7 @@ function FitProperContent() {
     }
 
     return list;
-  }, [repeatInfo?.history, candidate?.status, candidate?.stage, candidate?.rejection_reason, candidate?.id, candidate?.email, candidate?.full_name, candidateRole, candidateName]);
+  }, [repeatInfo?.history, candidate?.status, candidate?.stage, candidate?.rejection_reason, candidate?.rejected_at_stage, candidate?.updated_at, candidate?.created_at, candidate?.id, candidate?.email, candidate?.full_name, candidateRole, candidateName]);
 
   // Decision Making Handler (FR-03.3 & FR-03.4)
   const handleExecuteDecision = async (decision: 'Lolos Fit & Proper' | 'Tolak', reason?: string) => {
@@ -990,7 +1015,7 @@ function FitProperContent() {
   };
 
   return (
-    <div className="min-h-screen bg-[#f8fafc] flex flex-col text-slate-800 font-sans antialiased w-full">
+    <div className="min-h-screen bg-[#f8fafc] flex flex-col text-slate-800 font-sans antialiased w-full overflow-x-hidden">
       {/* Top Navbar Header */}
       <Header onMenuClick={() => window.dispatchEvent(new Event('toggle-sidebar'))} />
 
@@ -1024,6 +1049,68 @@ function FitProperContent() {
         {/* BIG CARD CONTAINER (Light Blue/Lavender Background matching Image 2)      */}
         {/* ========================================================================= */}
         <div className="flex-1 bg-[#eef4fe] rounded-2xl sm:rounded-3xl p-3.5 sm:p-6 md:p-9 border border-blue-100/70 shadow-sm flex flex-col">
+          {isLoadingCandidate || isLoadingReqs ? (
+            <div className="animate-pulse flex flex-col w-full">
+              {/* 1. Candidate Info Banner Skeleton */}
+              <div className="mb-5 sm:mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+                <div className="flex items-center gap-3 sm:gap-4">
+                  <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-blue-200/70 shrink-0" />
+                  <div className="space-y-2">
+                    <div className="h-6 w-44 sm:w-60 bg-blue-200/80 rounded-lg" />
+                    <div className="h-4 w-28 sm:w-36 bg-blue-200/60 rounded-md" />
+                  </div>
+                </div>
+                <div className="h-8 w-28 bg-blue-200/60 rounded-full self-start sm:self-center" />
+              </div>
+
+              {/* 2. Capsule Navigation Tabs Skeleton */}
+              <div className="flex justify-center mb-6 sm:mb-8 w-full">
+                <div className="h-11 max-w-3xl w-full rounded-full bg-blue-200/50" />
+              </div>
+
+              {/* 3. Main Content Skeleton Card Box */}
+              <div className="bg-white rounded-2xl sm:rounded-3xl p-5 sm:p-8 border border-slate-200/90 shadow-sm space-y-6">
+                {/* Search & Actions Bar Skeleton */}
+                <div className="flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-4">
+                  <div className="h-10 w-full sm:w-72 bg-slate-100 rounded-xl" />
+                  <div className="flex gap-2">
+                    <div className="h-10 w-28 bg-slate-100 rounded-xl" />
+                    <div className="h-10 w-28 bg-slate-100 rounded-xl" />
+                  </div>
+                </div>
+
+                {/* Metrics Cards Skeleton */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="h-28 bg-[#f8fafd] rounded-2xl border border-slate-200/80 p-4 space-y-2">
+                    <div className="h-4 w-24 bg-slate-200 rounded" />
+                    <div className="h-8 w-16 bg-slate-300/70 rounded-lg" />
+                  </div>
+                  <div className="h-28 bg-[#f8fafd] rounded-2xl border border-slate-200/80 p-4 space-y-2">
+                    <div className="h-4 w-24 bg-slate-200 rounded" />
+                    <div className="h-8 w-16 bg-slate-300/70 rounded-lg" />
+                  </div>
+                  <div className="h-28 bg-[#f8fafd] rounded-2xl border border-slate-200/80 p-4 space-y-2">
+                    <div className="h-4 w-24 bg-slate-200 rounded" />
+                    <div className="h-8 w-24 bg-slate-300/70 rounded-lg" />
+                  </div>
+                </div>
+
+                {/* Requirements Table Skeleton */}
+                <div className="space-y-3 pt-2">
+                  {[1, 2, 3, 4, 5, 6].map((i) => (
+                    <div key={i} className="flex items-center justify-between p-4 bg-[#f8fafd] rounded-xl border border-slate-200/70">
+                      <div className="space-y-2 flex-1 max-w-md">
+                        <div className="h-4 bg-slate-200 rounded w-3/4" />
+                        <div className="h-3 bg-slate-100 rounded w-1/2" />
+                      </div>
+                      <div className="h-6 w-20 bg-slate-200 rounded-full" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
           {/* 1. Candidate Info Banner Card matching Image 2 */}
           <div className="bg-transparent mb-5 sm:mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
             <div className="flex items-center gap-3 sm:gap-4">
@@ -1067,7 +1154,7 @@ function FitProperContent() {
           </div>
 
           {/* Role Access & Authority Banner */}
-          {currentUser && (
+          {/* {currentUser && (
             <div
               className={`mb-5 sm:mb-6 p-3.5 sm:p-4 rounded-2xl border text-xs sm:text-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-2xs ${
                 isManager
@@ -1104,7 +1191,7 @@ function FitProperContent() {
                 {isManager ? t('fitProper.authority.managerBadge', 'HR Manager Authority') : t('fitProper.authority.recruiterBadge', 'Recruiter Preview')}
               </span>
             </div>
-          )}
+          )} */}
 
           {/* 2. Navigation Tabs Container: Capsule Pill matching UI/UX design */}
           <div className="flex justify-center mb-6 sm:mb-8 w-full">
@@ -1113,7 +1200,7 @@ function FitProperContent() {
               <button
                 type="button"
                 onClick={() => setActiveTab('general')}
-                className={`flex-1 py-2 sm:py-2.5 md:py-3 px-1.5 sm:px-3 md:px-4 rounded-l-full text-[11px] sm:text-xs md:text-sm font-semibold flex items-center justify-center text-center transition-all duration-150 cursor-pointer leading-tight ${
+                className={`flex-1 min-h-[42px] py-2 sm:py-2.5 md:py-3 px-2 sm:px-3 md:px-4 rounded-l-full text-[11px] sm:text-xs md:text-sm font-semibold flex items-center justify-center text-center transition-all duration-150 cursor-pointer leading-tight ${
                   activeTab === 'general'
                     ? 'bg-[#1E3765] text-white font-bold shadow-sm'
                     : 'text-slate-800 hover:text-slate-900 bg-transparent'
@@ -1126,7 +1213,7 @@ function FitProperContent() {
               <button
                 type="button"
                 onClick={() => setActiveTab('calculation')}
-                className={`flex-1 py-2 sm:py-2.5 md:py-3 px-1.5 sm:px-3 md:px-4 text-[11px] sm:text-xs md:text-sm font-semibold flex items-center justify-center text-center transition-all duration-150 cursor-pointer leading-tight ${
+                className={`flex-1 min-h-[42px] py-2 sm:py-2.5 md:py-3 px-2 sm:px-3 md:px-4 text-[11px] sm:text-xs md:text-sm font-semibold flex items-center justify-center text-center transition-all duration-150 cursor-pointer leading-tight ${
                   activeTab === 'calculation'
                     ? 'bg-[#1E3765] text-white font-bold shadow-sm'
                     : 'text-slate-800 hover:text-slate-900 bg-transparent'
@@ -1139,7 +1226,7 @@ function FitProperContent() {
               <button
                 type="button"
                 onClick={() => setActiveTab('rejected_history')}
-                className={`flex-1 py-2 sm:py-2.5 md:py-3 px-1.5 sm:px-3 md:px-4 rounded-r-full text-[11px] sm:text-xs md:text-sm font-semibold flex items-center justify-center text-center transition-all duration-150 cursor-pointer leading-tight ${
+                className={`flex-1 min-h-[42px] py-2 sm:py-2.5 md:py-3 px-2 sm:px-3 md:px-4 rounded-r-full text-[11px] sm:text-xs md:text-sm font-semibold flex items-center justify-center text-center transition-all duration-150 cursor-pointer leading-tight ${
                   activeTab === 'rejected_history'
                     ? 'bg-[#1E3765] text-white font-bold shadow-sm'
                     : 'text-slate-800 hover:text-slate-900 bg-transparent'
@@ -1297,7 +1384,7 @@ function FitProperContent() {
                       setIsSettingModalOpen(true);
                     }}
                     className="p-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-white/50 transition-colors cursor-pointer shrink-0"
-                    title={canManageCriteria ? t('fitProper.calculation.settingTooltipManager', 'Capability Fit Setting (Kelola Kriteria & Ambang Batas)') : t('fitProper.calculation.settingTooltipViewer', 'Lihat Pengaturan Capability Fit')}
+                    title={isManager ? t('fitProper.calculation.settingTooltipManager', 'Capability Fit Setting (Kelola Kriteria & Ambang Batas)') : t('fitProper.calculation.settingTooltipViewer', 'Lihat Pengaturan Capability Fit')}
                     aria-label="Capability Fit Setting"
                   >
                     <MoreVertical className="w-4 h-4" />
@@ -1475,75 +1562,90 @@ function FitProperContent() {
               {/* Form Grid 2 Kolom matching media_1794844951978_53119498.png */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-y-5 sm:gap-y-7 gap-x-6 lg:gap-x-16 max-w-4xl mx-auto w-full">
                 {/* Kolom Kiri 1: NAMA LENGKAP */}
-                <div className="flex items-center gap-3.5">
+                <div className="flex items-center gap-3.5 min-w-0">
                   <div className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
                     <User className="w-5 h-5 text-blue-600" />
                   </div>
-                  <div>
+                  <div className="min-w-0 flex-1">
                     <p className="text-[11px] sm:text-xs font-semibold text-slate-400 uppercase tracking-wider">
                       {t('fitProper.fields.fullName', 'NAMA LENGKAP')}
                     </p>
-                    <p className="text-sm sm:text-base font-bold text-slate-900 mt-0.5">
+                    <p className="text-sm sm:text-base font-bold text-slate-900 mt-0.5 break-words">
                       {candidate?.full_name || candidateName}
                     </p>
                   </div>
                 </div>
 
                 {/* Kolom Kanan 1: ALAMAT EMAIL */}
-                <div className="flex items-center gap-3.5">
+                <div className="flex items-center gap-3.5 min-w-0">
                   <div className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
                     <Mail className="w-5 h-5 text-blue-600" />
                   </div>
-                  <div>
+                  <div className="min-w-0 flex-1">
                     <p className="text-[11px] sm:text-xs font-semibold text-slate-400 uppercase tracking-wider">
                       {t('fitProper.fields.email', 'ALAMAT EMAIL')}
                     </p>
-                    <p className="text-sm sm:text-base font-bold text-slate-900 mt-0.5">
+                    <p className="text-sm sm:text-base font-bold text-slate-900 mt-0.5 break-all">
                       {candidate?.email || '-'}
                     </p>
                   </div>
                 </div>
 
-                {/* Kolom Kiri 2: NOMOR TELEPON */}
-                <div className="flex items-center gap-3.5">
+                {/* Kolom Kiri 2: GENDER */}
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                    <User className="w-5 h-5 text-blue-600" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[11px] sm:text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                      {t('fitProper.fields.gender', language === 'en' ? 'GENDER' : 'JENIS KELAMIN')}
+                    </p>
+                    <p className="text-sm sm:text-base font-bold text-slate-900 mt-0.5 break-words">
+                      {candidateGender}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Kolom Kanan 2: NOMOR TELEPON */}
+                <div className="flex items-center gap-3.5 min-w-0">
                   <div className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
                     <Phone className="w-5 h-5 text-blue-600" />
                   </div>
-                  <div>
+                  <div className="min-w-0 flex-1">
                     <p className="text-[11px] sm:text-xs font-semibold text-slate-400 uppercase tracking-wider">
                       {t('fitProper.fields.phone', 'NOMOR TELEPON')}
                     </p>
-                    <p className="text-sm sm:text-base font-bold text-slate-900 mt-0.5">
+                    <p className="text-sm sm:text-base font-bold text-slate-900 mt-0.5 break-words">
                       {candidate?.phone_number || '-'}
                     </p>
                   </div>
                 </div>
 
-                {/* Kolom Kanan 2: POSISI DILAMAR */}
-                <div className="flex items-center gap-3.5">
+                {/* Kolom Kiri 3: POSISI DILAMAR */}
+                <div className="flex items-center gap-3.5 min-w-0">
                   <div className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
                     <Briefcase className="w-5 h-5 text-blue-600" />
                   </div>
-                  <div>
+                  <div className="min-w-0 flex-1">
                     <p className="text-[11px] sm:text-xs font-semibold text-slate-400 uppercase tracking-wider">
                       {t('fitProper.fields.appliedPosition', 'POSISI DILAMAR')}
                     </p>
-                    <p className="text-sm sm:text-base font-bold text-slate-900 mt-0.5">
+                    <p className="text-sm sm:text-base font-bold text-slate-900 mt-0.5 break-words">
                       {displayJobApplied}
                     </p>
                   </div>
                 </div>
 
-                {/* Kolom Kiri 3: JALUR PENDAFTARAN */}
-                <div className="flex items-center gap-3.5">
+                {/* Kolom Kanan 3: JALUR PENDAFTARAN */}
+                <div className="flex items-center gap-3.5 min-w-0">
                   <div className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
                     <Layers className="w-5 h-5 text-blue-600" />
                   </div>
-                  <div>
+                  <div className="min-w-0 flex-1">
                     <p className="text-[11px] sm:text-xs font-semibold text-slate-400 uppercase tracking-wider">
                       {t('fitProper.fields.registrationMethod', 'JALUR PENDAFTARAN')}
                     </p>
-                    <p className="text-sm sm:text-base font-bold text-slate-900 mt-0.5">
+                    <p className="text-sm sm:text-base font-bold text-slate-900 mt-0.5 break-words">
                       {displayRegistrationWay.toLowerCase().includes('recommend')
                         ? t('fitProper.fields.recommendation', 'Recommendation')
                         : t('fitProper.fields.scouting', 'Scouting / Interview')}
@@ -1551,12 +1653,12 @@ function FitProperContent() {
                   </div>
                 </div>
 
-                {/* Kolom Kanan 3: TAHAPAN REKRUTMEN */}
-                <div className="flex items-center gap-3.5">
+                {/* Kolom Kiri 4: TAHAPAN REKRUTMEN */}
+                <div className="flex items-center gap-3.5 min-w-0">
                   <div className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
                     <Calendar className="w-5 h-5 text-blue-600" />
                   </div>
-                  <div>
+                  <div className="min-w-0 flex-1">
                     <p className="text-[11px] sm:text-xs font-semibold text-slate-400 uppercase tracking-wider">
                       {t('fitProper.fields.recruitmentStage', 'TAHAPAN REKRUTMEN')}
                     </p>
@@ -1568,8 +1670,32 @@ function FitProperContent() {
                   </div>
                 </div>
 
-                {/* Kolom Kiri 4: SOCIAL MEDIA (Field terpisah per akun) */}
-                <div className="flex items-start gap-3.5">
+                {/* Kolom Kanan 4: SKILL PORTOFOLIO (Clickable Link Open New Tab) */}
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                    <FolderGit2 className="w-5 h-5 text-blue-600" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[11px] sm:text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                      {t('fitProper.fields.portfolio', 'SKILL PORTOFOLIO')}
+                    </p>
+                    <div className="mt-0.5">
+                      <a
+                        href={portfolioHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-xs sm:text-sm font-bold text-blue-600 hover:text-blue-800 underline inline-flex items-center gap-1.5 transition-colors max-w-full"
+                        title={language === 'en' ? 'Open Portfolio in New Tab' : 'Buka Portofolio di Tab Baru'}
+                      >
+                        <span className="truncate max-w-[180px] sm:max-w-xs">{candidatePortfolio}</span>
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      </a>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Baris Span 2 Kolom: SOCIAL MEDIA (Field terpisah per akun) */}
+                <div className="col-span-1 md:col-span-2 flex items-start gap-3.5 min-w-0">
                   <div className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0 mt-0.5">
                     <Globe className="w-5 h-5 text-blue-600" />
                   </div>
@@ -1582,10 +1708,10 @@ function FitProperContent() {
                         parsedSocialMedias.map((item, idx) => (
                           <div
                             key={idx}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm shadow-2xs"
+                            className="inline-flex flex-wrap items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm shadow-2xs max-w-full"
                           >
-                            <span className="font-bold text-blue-600">{item.platform}:</span>
-                            <span className="font-semibold text-slate-800">{item.handle}</span>
+                            <span className="font-bold text-blue-600 shrink-0">{item.platform}:</span>
+                            <span className="font-semibold text-slate-800 break-all">{item.handle}</span>
                           </div>
                         ))
                       ) : (
@@ -1597,32 +1723,8 @@ function FitProperContent() {
                   </div>
                 </div>
 
-                {/* Kolom Kanan 4: SKILL PORTOFOLIO (Clickable Link Open New Tab) */}
-                <div className="flex items-center gap-3.5">
-                  <div className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-                    <FolderGit2 className="w-5 h-5 text-blue-600" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-[11px] sm:text-xs font-semibold text-slate-400 uppercase tracking-wider">
-                      {t('fitProper.fields.portfolio', 'SKILL PORTOFOLIO')}
-                    </p>
-                    <div className="mt-0.5">
-                      <a
-                        href={portfolioHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-xs sm:text-sm font-bold text-blue-600 hover:text-blue-800 underline inline-flex items-center gap-1.5 transition-colors"
-                        title={language === 'en' ? 'Open Portfolio in New Tab' : 'Buka Portofolio di Tab Baru'}
-                      >
-                        <span className="truncate max-w-[200px] sm:max-w-xs">{candidatePortfolio}</span>
-                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                      </a>
-                    </div>
-                  </div>
-                </div>
-
                 {/* Baris Span 2 Kolom: SKILL DESCRIPTION */}
-                <div className="col-span-1 md:col-span-2 flex items-start gap-3.5 pt-1">
+                <div className="col-span-1 md:col-span-2 flex items-start gap-3.5 pt-1 min-w-0">
                   <div className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0 mt-0.5">
                     <Sparkles className="w-5 h-5 text-blue-600" />
                   </div>
@@ -1630,7 +1732,7 @@ function FitProperContent() {
                     <p className="text-[11px] sm:text-xs font-semibold text-slate-400 uppercase tracking-wider">
                       {t('fitProper.fields.skills', 'SKILL DESCRIPTION')}
                     </p>
-                    <p className="text-xs sm:text-sm font-medium text-slate-700 mt-1 leading-relaxed">
+                    <p className="text-xs sm:text-sm font-medium text-slate-700 mt-1 leading-relaxed break-words">
                       {candidateSkillDescription}
                     </p>
                   </div>
@@ -1640,17 +1742,17 @@ function FitProperContent() {
               {/* Baris Berkas Dokumen (Curriculum Vitae & Certificate) */}
               <div className="max-w-4xl mx-auto w-full mt-10 pt-6 border-t border-slate-100 space-y-4">
                 {/* CV Row matching Image */}
-                <div className="flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <FileText className="w-5 h-5 text-blue-600 shrink-0" />
-                    <span className="text-xs sm:text-sm font-semibold text-slate-700">
+                    <span className="text-xs sm:text-sm font-semibold text-slate-700 break-words">
                       {t('fitProper.fields.cvDocument', 'Curriculum Vitae (PDF Document)')}
                     </span>
                   </div>
                   <a
                     href={`/api/squad-d2/download?type=cv&candidateId=${candidate?.id || candidateId}`}
                     download
-                    className="text-xs font-bold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 px-4 py-2 rounded-xl transition-colors inline-flex items-center justify-center cursor-pointer shrink-0"
+                    className="w-full sm:w-auto text-xs font-bold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 px-4 py-2.5 sm:py-2 rounded-xl transition-colors inline-flex items-center justify-center cursor-pointer shrink-0"
                   >
                     {language === 'en' ? 'Download CV Document' : 'Unduh Dokumen CV'}
                   </a>
@@ -1658,17 +1760,17 @@ function FitProperContent() {
 
                 {/* Certificate Row - HANYA tampil jika pelamar melampirkan certificate */}
                 {hasCertificate && (
-                  <div className="flex items-center justify-between gap-4 pt-3 border-t border-slate-100/80">
-                    <div className="flex items-center gap-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 pt-3 border-t border-slate-100/80">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <FileText className="w-5 h-5 text-blue-600 shrink-0" />
-                      <span className="text-xs sm:text-sm font-semibold text-slate-700">
+                      <span className="text-xs sm:text-sm font-semibold text-slate-700 break-words">
                         {t('fitProper.fields.certificateDocument', 'Certificate (PDF Document)')}
                       </span>
                     </div>
                     <a
                       href={`/api/squad-d2/download?type=certificate&candidateId=${candidate?.id || candidateId}`}
                       download
-                      className="text-xs font-bold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 px-4 py-2 rounded-xl transition-colors inline-flex items-center justify-center cursor-pointer shrink-0"
+                      className="w-full sm:w-auto text-xs font-bold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 px-4 py-2.5 sm:py-2 rounded-xl transition-colors inline-flex items-center justify-center cursor-pointer shrink-0"
                     >
                       {language === 'en' ? 'Download Certificate' : 'Unduh Dokumen Sertifikat'}
                     </a>
@@ -1713,6 +1815,8 @@ function FitProperContent() {
                 )}
               </div>
             </div>
+          )}
+          </>
           )}
         </div>
       </main>
@@ -1814,14 +1918,14 @@ function FitProperContent() {
                       {t('fitProper.settingModal.requirementListTitle', 'Requirement List')}
                     </h4>
                     <p className="text-xs text-slate-500">
-                      {canManageCriteria
+                      {isManager
                         ? t('fitProper.settingModal.requirementListSubtitle', 'Kelola daftar seluruh requirements (kriteria) untuk kandidat')
                         : (language === 'en' ? 'Standard requirements list for this position (Preview)' : 'Daftar seluruh requirement standar untuk posisi ini (Pratinjau)')}
                     </p>
                   </div>
 
                   {/* Add Requirement (Create) Button - Only for HR Manager */}
-                  {canManageCriteria && (
+                  {isManager && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1837,7 +1941,7 @@ function FitProperContent() {
                 </div>
 
                 {/* Inline Add Requirement Form */}
-                {isAddingReqInModal && canManageCriteria && (
+                {isAddingReqInModal && isManager && (
                   <form
                     onSubmit={handleAddNewRequirementInModal}
                     className="p-3.5 bg-blue-50/70 rounded-2xl border border-blue-200/80 animate-in fade-in duration-100 flex flex-col sm:flex-row items-center gap-2.5"
@@ -1888,7 +1992,7 @@ function FitProperContent() {
                           className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
                         >
                           {/* If editing inline */}
-                          {isEditing && canManageCriteria ? (
+                          {isEditing && isManager ? (
                             <div className="flex-1 flex items-center gap-2">
                               <input
                                 type="text"
@@ -1933,7 +2037,7 @@ function FitProperContent() {
                               </div>
 
                               {/* Separate Edit & Delete Icon Buttons - Enabled only for HR Manager */}
-                              {canManageCriteria ? (
+                              {isManager ? (
                                 <div className="flex items-center gap-1.5 shrink-0">
                                   <button
                                     type="button"
@@ -2001,7 +2105,7 @@ function FitProperContent() {
 
             {/* Modal Footer */}
             <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-3 shrink-0">
-              {!canManageCriteria ? (
+              {!isManager ? (
                 <>
                   <div className="flex items-center gap-1.5 text-xs text-amber-800 font-medium">
                     <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />

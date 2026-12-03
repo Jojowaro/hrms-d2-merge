@@ -138,8 +138,11 @@ export default function LandingPage({ hrmsHref, userName, roleLabel, accessDenie
       <div className="pointer-events-none fixed inset-0 z-0">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
-          src="https://images.unsplash.com/photo-1578575437130-527eed3abbec?q=80&w=1600&auto=format&fit=crop"
+          src="https://images.unsplash.com/photo-1578575437130-527eed3abbec?q=70&w=1200&auto=format&fit=crop"
           alt=""
+          loading="eager"
+          decoding="async"
+          fetchPriority="high"
           className="h-full w-full object-cover object-right opacity-30"
         />
         <div className="absolute inset-0 bg-gradient-to-r from-[#07111F] via-[#07111F]/90 to-[#07111F]/70" />

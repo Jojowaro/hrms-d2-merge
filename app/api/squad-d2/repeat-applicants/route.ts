@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSupabaseUrl, getSupabaseKey } from '@/app/squad-d2/src/lib/supabaseServer';
+import { getNeonSql } from '@/app/squad-d2/src/lib/supabaseServer';
 import { ApplicationHistoryItem } from '@/app/squad-d2/src/types/candidate';
 import { formatOrdinal } from '@/utils/formatOrdinal';
 
@@ -77,8 +77,7 @@ const MOCK_HISTORY_STORE: Record<string, ApplicationHistoryItem[]> = {
  */
 export async function GET(request: NextRequest) {
   const startTime = performance.now();
-  const baseUrl = getSupabaseUrl().replace(/\/$/, '');
-  const supabaseKey = getSupabaseKey();
+  const sql = getNeonSql();
 
   try {
     const { searchParams } = new URL(request.url);
@@ -91,136 +90,94 @@ export async function GET(request: NextRequest) {
     let candidateName = '';
     let currentCandidate: any = null;
 
-    // 1. If candidateId provided, fetch candidate from d2_candidates
+    // 1. If candidateId provided, fetch candidate from d2_candidates via Neon SQL
     if (candidateId) {
-      const candRes = await fetch(
-        `${baseUrl}/rest/v1/d2_candidates?id=eq.${encodeURIComponent(candidateId)}&select=*`,
-        {
-          headers: {
-            'Authorization': `Bearer ${supabaseKey}`,
-            'apikey': supabaseKey,
-          },
-          cache: 'no-store',
-        }
-      );
-
-      if (candRes.ok) {
-        const rows = await candRes.json();
-        if (rows && rows.length > 0) {
-          currentCandidate = rows[0];
-          resolvedEmail = currentCandidate.email?.trim().toLowerCase() || resolvedEmail;
-          resolvedNik = currentCandidate.nik?.trim() || resolvedNik;
-          candidateName = currentCandidate.full_name?.trim() || '';
-        }
+      const rows = await sql`
+        SELECT * FROM d2_candidates WHERE id::text = ${candidateId} LIMIT 1
+      `.catch(() => []);
+      if (Array.isArray(rows) && rows.length > 0) {
+        currentCandidate = rows[0];
+        resolvedEmail = currentCandidate.email?.trim().toLowerCase() || resolvedEmail;
+        resolvedNik = currentCandidate.nik?.trim() || resolvedNik;
+        candidateName = currentCandidate.full_name?.trim() || '';
       }
     }
 
-    // 2. Fetch all candidate tickets for this applicant from d2_candidates
+    // 2. Fetch all candidate tickets for this applicant from d2_candidates via Neon SQL
     let applicantTickets: any[] = [];
     if (resolvedEmail || resolvedNik || candidateName || candidateId) {
       try {
-        const candFilters: string[] = [];
-        if (resolvedEmail) candFilters.push(`email.eq.${encodeURIComponent(resolvedEmail)}`);
-        if (resolvedNik) candFilters.push(`nik.eq.${encodeURIComponent(resolvedNik)}`);
-        if (candidateId) candFilters.push(`id.eq.${encodeURIComponent(candidateId)}`);
-        if (!resolvedEmail && !resolvedNik && candidateName) {
-          candFilters.push(`full_name.ilike.${encodeURIComponent(candidateName)}`);
-        }
+        const nameFallback = !resolvedEmail && !resolvedNik && candidateName ? candidateName : null;
+        const rows = await sql`
+          SELECT * FROM d2_candidates
+          WHERE (
+            (${resolvedEmail || null}::text IS NOT NULL AND LOWER(email) = ${resolvedEmail})
+            OR (${resolvedNik || null}::text IS NOT NULL AND nik = ${resolvedNik})
+            OR (${candidateId || null}::text IS NOT NULL AND id::text = ${candidateId})
+            OR (${nameFallback}::text IS NOT NULL AND full_name ILIKE ${nameFallback})
+          )
+          ORDER BY created_at DESC
+        `;
 
-        const candQuery = candFilters.length > 1 ? `or=(${candFilters.join(',')})` : candFilters[0];
-        const allCandRes = await fetch(
-          `${baseUrl}/rest/v1/d2_candidates?${candQuery}&select=*&order=created_at.desc`,
-          {
-            headers: {
-              'Authorization': `Bearer ${supabaseKey}`,
-              'apikey': supabaseKey,
-            },
-            cache: 'no-store',
-          }
-        );
-
-        if (allCandRes.ok) {
-          const rows = await allCandRes.json();
-          if (Array.isArray(rows)) {
-            applicantTickets = rows.filter(
-              (r) => r.stage !== 'deleted' && r.status !== 'deleted' && !r.rejection_reason?.startsWith('__SOFT_DELETED__')
-            );
-            if (!currentCandidate && applicantTickets.length > 0) {
-              currentCandidate = applicantTickets.find((r) => r.id === candidateId) || applicantTickets[0];
-              resolvedEmail = currentCandidate.email?.trim().toLowerCase() || resolvedEmail;
-              resolvedNik = currentCandidate.nik?.trim() || resolvedNik;
-              candidateName = currentCandidate.full_name?.trim() || candidateName;
-            }
+        if (Array.isArray(rows)) {
+          applicantTickets = rows.filter(
+            (r) => r.stage !== 'deleted' && r.status !== 'deleted' && !r.rejection_reason?.startsWith('__SOFT_DELETED__')
+          );
+          if (!currentCandidate && applicantTickets.length > 0) {
+            currentCandidate = applicantTickets.find((r) => r.id === candidateId) || applicantTickets[0];
+            resolvedEmail = currentCandidate.email?.trim().toLowerCase() || resolvedEmail;
+            resolvedNik = currentCandidate.nik?.trim() || resolvedNik;
+            candidateName = currentCandidate.full_name?.trim() || candidateName;
           }
         }
       } catch (err) {
-        console.warn('[Squad D2 API] Warning fetching applicant tickets:', err);
+        console.warn('[Squad D2 API] Warning fetching applicant tickets via Neon SQL:', err);
       }
     }
 
-    // 3. Resolve Job Titles for all tickets from d1_job_positions
+    // 3. Resolve Job Titles for all tickets from d1_job_positions via Neon SQL
     const jobTitleMap = new Map<string, string>();
     jobTitleMap.set('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', 'Backend Engineer');
     jobTitleMap.set('38e72174-8f1f-4ad5-bcc4-f3a149d6fa16', 'Analis');
-    const jobIds = Array.from(new Set(applicantTickets.map((t) => t.job_id).filter(Boolean)));
+    const jobIds = Array.from(new Set(applicantTickets.map((t) => t.job_id).filter(Boolean))).map(String);
     if (jobIds.length > 0) {
       try {
-        const jobRes = await fetch(
-          `${baseUrl}/rest/v1/d1_job_positions?id=in.(${jobIds.map((id) => encodeURIComponent(id)).join(',')})&select=id,nama_posisi`,
-          {
-            headers: {
-              'Authorization': `Bearer ${supabaseKey}`,
-              'apikey': supabaseKey,
-            },
-            cache: 'no-store',
-          }
-        );
-        if (jobRes.ok) {
-          const jobs = await jobRes.json();
-          if (Array.isArray(jobs)) {
-            jobs.forEach((j: any) => jobTitleMap.set(j.id, j.nama_posisi));
-          }
+        const jobs = await sql`
+          SELECT id, nama_posisi FROM d1_job_positions WHERE id::text = ANY(${jobIds})
+        `.catch(() => []);
+        if (Array.isArray(jobs)) {
+          jobs.forEach((j: any) => jobTitleMap.set(j.id, j.nama_posisi));
         }
       } catch {}
     }
 
-    // 4. Query history records from Supabase d2_application_history
+    // 4. Query history records from Neon DB d2_application_history
     let dbHistoryRows: any[] = [];
     if (resolvedEmail || resolvedNik || applicantTickets.length > 0 || candidateId) {
       try {
-        const histFilters: string[] = [];
-        if (resolvedEmail) histFilters.push(`email.eq.${encodeURIComponent(resolvedEmail)}`);
-        if (resolvedNik) histFilters.push(`nik.eq.${encodeURIComponent(resolvedNik)}`);
-        applicantTickets.forEach((t) => {
-          if (t.id) histFilters.push(`candidate_id.eq.${encodeURIComponent(t.id)}`);
-        });
-        if (candidateId && !applicantTickets.some((t) => t.id === candidateId)) {
-          histFilters.push(`candidate_id.eq.${encodeURIComponent(candidateId)}`);
+        const ticketIds = applicantTickets.map((t) => String(t.id)).filter(Boolean);
+        if (candidateId && !ticketIds.includes(candidateId)) {
+          ticketIds.push(candidateId);
         }
-        if (!resolvedEmail && !resolvedNik && candidateName) {
-          histFilters.push(`full_name.ilike.${encodeURIComponent(candidateName)}`);
-        }
+        const nameFallback = !resolvedEmail && !resolvedNik && candidateName ? candidateName : null;
 
-        const queryFilter = histFilters.length > 1 ? `or=(${histFilters.join(',')})` : histFilters[0];
-        const histRes = await fetch(
-          `${baseUrl}/rest/v1/d2_application_history?${queryFilter}&is_deleted=eq.false&order=application_date.desc`,
-          {
-            headers: {
-              'Authorization': `Bearer ${supabaseKey}`,
-              'apikey': supabaseKey,
-            },
-            cache: 'no-store',
-          }
-        );
+        const rows = await sql`
+          SELECT * FROM d2_application_history
+          WHERE is_deleted = false
+            AND (
+              (${resolvedEmail || null}::text IS NOT NULL AND LOWER(email) = ${resolvedEmail})
+              OR (${resolvedNik || null}::text IS NOT NULL AND nik = ${resolvedNik})
+              OR (cardinality(${ticketIds}::text[]) > 0 AND candidate_id::text = ANY(${ticketIds}))
+              OR (${nameFallback}::text IS NOT NULL AND full_name ILIKE ${nameFallback})
+            )
+          ORDER BY application_date DESC
+        `;
 
-        if (histRes.ok) {
-          const rows = await histRes.json();
-          if (Array.isArray(rows)) {
-            dbHistoryRows = rows;
-          }
+        if (Array.isArray(rows)) {
+          dbHistoryRows = rows;
         }
       } catch (err) {
-        console.warn('[Squad D2 API] Warning fetching history rows:', err);
+        console.warn('[Squad D2 API] Warning fetching history rows via Neon SQL:', err);
       }
     }
 
@@ -230,6 +187,21 @@ export async function GET(request: NextRequest) {
     // First, populate from d2_application_history
     dbHistoryRows.forEach((r: any) => {
       const key = r.candidate_id || r.id;
+      const rowStatus = (r.status || 'REJECTED').toUpperCase();
+      const existing = historyMap.get(key);
+      // Do not overwrite an existing REJECTED record with an older non-rejected (e.g. APPLIED) record
+      if (existing && existing.status === 'REJECTED' && rowStatus !== 'REJECTED') {
+        return;
+      }
+
+      const isRowRejected = rowStatus === 'REJECTED';
+      const cleanReason =
+        r.rejection_reason && !String(r.rejection_reason).startsWith('Skill: ')
+          ? r.rejection_reason
+          : isRowRejected
+            ? 'Kandidat belum memenuhi kualifikasi standar posisi.'
+            : null;
+
       historyMap.set(key, {
         id: r.id,
         candidate_id: r.candidate_id,
@@ -240,30 +212,57 @@ export async function GET(request: NextRequest) {
         job_title: r.job_title || jobTitleMap.get(r.job_id) || 'Backend Engineer',
         application_date: r.application_date || r.created_at || new Date().toISOString(),
         application_round: r.application_round || 1,
-        status: (r.status || 'REJECTED').toUpperCase(),
+        status: rowStatus,
+        rejected_at_stage: r.rejected_at_stage || null,
         assessment_score: r.assessment_score,
         assessment_notes: r.assessment_notes,
-        rejection_reason: r.rejection_reason || 'Kandidat belum memenuhi kualifikasi standar posisi.',
+        rejection_reason: cleanReason,
         is_read_only: true,
       });
     });
 
-    // Second, ensure all rejected tickets from d2_candidates are represented
+    // Second, ensure all rejected tickets from d2_candidates are represented with their actual rejection reason & stage
     const missingHistoryInserts: any[] = [];
     applicantTickets.forEach((ticket) => {
       const isRejected = ticket.status === 'rejected' || ticket.stage === 'rejected';
       if (!isRejected) return;
 
+      const existing = historyMap.get(ticket.id);
+      const itemJobTitle = jobTitleMap.get(ticket.job_id) || ticket.job_title || 'Backend Engineer';
+      const itemReason = ticket.rejection_reason || 'Kandidat belum memenuhi kualifikasi standar posisi.';
+      const itemStage = ticket.rejected_at_stage || existing?.rejected_at_stage || null;
+      const itemDate = ticket.updated_at || ticket.created_at || new Date().toISOString();
+      const itemRound = ticket.application_count || 1;
+
+      if (existing) {
+        if (
+          existing.status !== 'REJECTED' ||
+          !existing.rejection_reason ||
+          (ticket.rejection_reason && existing.rejection_reason !== ticket.rejection_reason) ||
+          (!existing.rejected_at_stage && itemStage)
+        ) {
+          historyMap.set(ticket.id, {
+            ...existing,
+            job_title: existing.job_title || itemJobTitle,
+            status: 'REJECTED',
+            rejected_at_stage: itemStage,
+            rejection_reason: itemReason,
+            application_date: itemDate,
+          });
+        }
+        return;
+      }
+
       const hasMatch = Array.from(historyMap.values()).some(
-        (h) => h.candidate_id === ticket.id || (h.rejection_reason && h.rejection_reason === ticket.rejection_reason && (h.job_id === ticket.job_id || h.job_title === jobTitleMap.get(ticket.job_id)))
+        (h) =>
+          h.candidate_id === ticket.id ||
+          (h.status === 'REJECTED' &&
+            h.rejection_reason &&
+            h.rejection_reason === ticket.rejection_reason &&
+            (h.job_id === ticket.job_id || h.job_title === jobTitleMap.get(ticket.job_id)))
       );
 
       if (!hasMatch) {
-        const itemJobTitle = jobTitleMap.get(ticket.job_id) || ticket.job_title || 'Backend Engineer';
-        const itemReason = ticket.rejection_reason || 'Kandidat belum memenuhi kualifikasi standar posisi.';
-        const itemDate = ticket.updated_at || ticket.created_at || new Date().toISOString();
-        const itemRound = ticket.application_count || 1;
-
         const newItem: ApplicationHistoryItem = {
           id: `hist-cand-${ticket.id}`,
           candidate_id: ticket.id,
@@ -275,6 +274,7 @@ export async function GET(request: NextRequest) {
           application_date: itemDate,
           application_round: itemRound,
           status: 'REJECTED',
+          rejected_at_stage: itemStage,
           assessment_score: null,
           assessment_notes: `Tiket status: rejected`,
           rejection_reason: itemReason,
@@ -301,8 +301,26 @@ export async function GET(request: NextRequest) {
       }
     });
 
-    // Asynchronously backfill missing history records into Supabase d2_application_history
+    // Asynchronously backfill missing history records into Neon DB d2_application_history
     if (missingHistoryInserts.length > 0) {
+      Promise.all(
+        missingHistoryInserts.map((item) =>
+          sql`
+            INSERT INTO d2_application_history (
+              candidate_id, email, nik, full_name, job_id, job_title,
+              application_date, application_round, status, rejection_reason,
+              is_read_only, is_deleted
+            ) VALUES (
+              ${item.candidate_id}, ${item.email}, ${item.nik}, ${item.full_name},
+              ${item.job_id}, ${item.job_title}, ${item.application_date},
+              ${item.application_round}, ${item.status}, ${item.rejection_reason},
+              ${item.is_read_only}, ${item.is_deleted}
+            )
+          `
+        )
+      ).catch((e) => console.warn('[Squad D2 API] Warning syncing missing history to Neon:', e));
+
+      /* --- Supabase Fetch (Archived for History) ---
       fetch(`${baseUrl}/rest/v1/d2_application_history`, {
         method: 'POST',
         headers: {
@@ -313,6 +331,7 @@ export async function GET(request: NextRequest) {
         },
         body: JSON.stringify(missingHistoryInserts),
       }).catch((e) => console.warn('[Squad D2 API] Warning syncing missing history:', e));
+      --- End Supabase Fetch --- */
     }
 
     let historyRecords = Array.from(historyMap.values());
@@ -382,10 +401,8 @@ export async function GET(request: NextRequest) {
  * Save historical application record
  */
 export async function POST(request: NextRequest) {
-  const baseUrl = getSupabaseUrl().replace(/\/$/, '');
-  const supabaseKey = getSupabaseKey();
-
   try {
+    const sql = getNeonSql();
     const body = await request.json();
     const {
       candidate_id,
@@ -408,41 +425,29 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Attempt insert into Supabase d2_application_history
-    const res = await fetch(`${baseUrl}/rest/v1/d2_application_history`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${supabaseKey}`,
-        'apikey': supabaseKey,
-        'Content-Type': 'application/json',
-        'Prefer': 'return=representation',
-      },
-      body: JSON.stringify({
-        candidate_id,
-        email: String(email).trim().toLowerCase(),
-        nik: nik ? String(nik).trim() : null,
-        full_name: String(full_name).trim(),
-        job_id,
-        job_title,
-        application_round,
-        status,
-        assessment_score,
-        assessment_notes,
-        rejection_reason,
-        is_read_only: true, // TR-10 Read-Only Lock
-        is_deleted: false,
-      }),
-    });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      return NextResponse.json(
-        { success: false, message: `Database insert failed: ${errText}` },
-        { status: 400 }
-      );
-    }
-
-    const inserted = await res.json();
+    // Insert into Neon DB d2_application_history
+    const inserted = await sql`
+      INSERT INTO d2_application_history (
+        candidate_id, email, nik, full_name, job_id, job_title,
+        application_round, status, assessment_score, assessment_notes,
+        rejection_reason, is_read_only, is_deleted
+      ) VALUES (
+        ${candidate_id || null},
+        ${String(email).trim().toLowerCase()},
+        ${nik ? String(nik).trim() : null},
+        ${String(full_name).trim()},
+        ${job_id || null},
+        ${job_title},
+        ${application_round},
+        ${status},
+        ${assessment_score ?? null},
+        ${assessment_notes ?? null},
+        ${rejection_reason ?? null},
+        true,
+        false
+      )
+      RETURNING *
+    `;
 
     return NextResponse.json(
       {

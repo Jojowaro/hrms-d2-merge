@@ -1,7 +1,6 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { ExternalLink, Link2, Mail, MapPin, Phone } from "lucide-react";
-import EmployeeDirectoryVisibilityButton from "@/components/EmployeeDirectoryVisibilityButton";
 import HrmsShell from "@/components/hrms/HrmsShell";
 import HrmsStatusPill from "@/components/hrms/HrmsStatusPill";
 import type {
@@ -17,7 +16,7 @@ import { LocalizedText } from "@/components/i18n/LocalizedText";
 import { bilingual, localizedCopy } from "@/lib/i18n-copy";
 import { pageMetadata } from "@/lib/page-metadata";
 import BackLink from "@/components/ui/BackLink";
-import { buttonClass, cardClass, pageTitleClass } from "@/components/ui/styles";
+import { buttonClass, cardClass, pageTitleClass, shellContentClass } from "@/components/ui/styles";
 
 export const generateMetadata = () => pageMetadata("employeeProfile");
 
@@ -117,7 +116,7 @@ function initials(fullName: string) {
 
 function ProfileSection({ title, children, className = "" }: { title: React.ReactNode; children: React.ReactNode; className?: string }) {
   return (
-    <section className={`p-5 sm:p-6 ${cardClass} ${className}`}>
+    <section className={`min-w-0 p-5 sm:p-6 ${cardClass} ${className}`}>
       <h2 className="text-base font-bold text-slate-900">{title}</h2>
       <div className="mt-5">{children}</div>
     </section>
@@ -157,6 +156,16 @@ export default async function EmployeeProfilePage({ params }: EmployeeProfilePag
   }
 
   const userRole = await getD3AppRole(supabase, user.id);
+  if (!userRole) notFound();
+  if (userRole === "EMPLOYEE") {
+    const { data: ownProfile, error: ownProfileError } = await supabase
+      .from("b2_register")
+      .select("employee_id")
+      .eq("auth_user_id", user.id)
+      .eq("is_active", true)
+      .maybeSingle();
+    if (ownProfileError || !ownProfile?.employee_id || ownProfile.employee_id !== employeeId) notFound();
+  }
   const canManageEmployees = canManageEmployeeProfiles(userRole);
 
   const { data: b2Employee, error: employeeError } = await supabase
@@ -255,21 +264,6 @@ export default async function EmployeeProfilePage({ params }: EmployeeProfilePag
     tenure_months: d3Employee?.tenure_months ?? null,
   };
 
-  let isHiddenFromDirectory = false;
-  if (canManageEmployees && employee.d3_employee_id) {
-    const { data: visibility, error: visibilityError } = await supabase
-      .from("d3_employee_directory_hidden")
-      .select("employee_id")
-      .eq("employee_id", employee.d3_employee_id ?? "")
-      .maybeSingle();
-
-    if (visibilityError) {
-      logRelatedQueryError("d3_employee_directory_hidden", visibilityError);
-    } else {
-      isHiddenFromDirectory = Boolean(visibility);
-    }
-  }
-
   const d3EmployeeId = employee.d3_employee_id;
   const b2RegisterId = employee.b2_register_id;
   const [skillsResult, certificationsResult, attendancesResult, feedbackResult, rewardsResult] = await Promise.all([
@@ -360,24 +354,26 @@ export default async function EmployeeProfilePage({ params }: EmployeeProfilePag
 
   return (
     <HrmsShell userEmail={user.email} userRole={userRole}>
-      <section className="mx-auto max-w-[1240px] space-y-6 xl:space-y-7">
+      <section className={`${shellContentClass} space-y-6 xl:space-y-7`}>
         <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <BackLink href="/employees">{copy.directory}</BackLink>
-            <h1 className={`mt-2 ${pageTitleClass.title}`}>{copy.profile}</h1>
+            {userRole !== "EMPLOYEE" && <BackLink href="/employees">{copy.directory}</BackLink>}
+            <h1 className={`mt-2 ${pageTitleClass.title}`}>{userRole === "EMPLOYEE" ? <LocalizedText id="Profil Saya" en="My Profile" /> : copy.profile}</h1>
           </div>
           {canManageEmployees && (
             <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
-              <Link className={buttonClass("secondary")} href={`/employees/${encodeURIComponent(employee.employee_id)}/edit`}>
+              {!["RESIGNED", "TERMINATED"].includes(employee.employment_status ?? "") && <Link className={buttonClass("secondary")} href={`/employees/${encodeURIComponent(employee.employee_id)}/edit`}>
                 {copy.edit}
-              </Link>
+              </Link>}
               <Link className={buttonClass("primary")} href={`/employees/${encodeURIComponent(employee.employee_id)}/status`}>
                 {copy.status}
               </Link>
-              {employee.d3_employee_id && <EmployeeDirectoryVisibilityButton employeeUuid={employee.d3_employee_id} initiallyHidden={isHiddenFromDirectory} />}
+
             </div>
           )}
         </div>
+
+        {canManageEmployees && ["RESIGNED", "TERMINATED"].includes(employee.employment_status ?? "") && <p className="text-sm text-slate-600"><LocalizedText id="Profil tidak dapat diedit karena pegawai sudah tidak aktif." en="This profile cannot be edited because the employee has left." /></p>}
 
         <header className={`p-6 sm:p-8 ${cardClass}`}>
           <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
@@ -385,10 +381,10 @@ export default async function EmployeeProfilePage({ params }: EmployeeProfilePag
               <span className="flex size-[90px] shrink-0 items-center justify-center rounded-full border border-blue-200 bg-blue-100 text-2xl font-bold tracking-tight text-blue-700 ring-8 ring-blue-50">{initials(employee.full_name)}</span>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-3">
-                  <h2 className="text-xl font-bold tracking-tight text-slate-900">{employee.full_name}</h2>
+                  <h2 className="min-w-0 break-words [overflow-wrap:anywhere] text-xl font-bold tracking-tight text-slate-900">{employee.full_name}</h2>
                   <HrmsStatusPill value={employee.employment_status} />
                 </div>
-                <p className="mt-2 text-base font-medium text-slate-700">{[employee.position_title, employee.department_name, employee.work_location].filter(Boolean).join(" · ") || copy.unavailable}</p>
+                <p className="mt-2 break-words [overflow-wrap:anywhere] text-base font-medium text-slate-700">{[employee.position_title, employee.department_name, employee.work_location].filter(Boolean).join(" · ") || copy.unavailable}</p>
                 <p className="mt-3 text-sm font-semibold text-slate-800">ID {employee.employee_id} <span className="px-1.5 text-slate-300">·</span> {copy.joined} {bilingual((lang) => formatDate(employee.join_date, lang))} <span className="px-1.5 text-slate-300">·</span> {copy.tenure} {tenure}</p>
                 <p className="mt-4 flex max-w-2xl items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-600">
                   <Link2 className="mt-0.5 size-4 shrink-0 text-blue-600" aria-hidden="true" />
@@ -401,8 +397,10 @@ export default async function EmployeeProfilePage({ params }: EmployeeProfilePag
 
         <div className="grid gap-5 lg:grid-cols-2 xl:gap-6">
           <ProfileSection title={copy.contact}>
-            <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-              <div className="flex items-center gap-3"><span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600"><Mail className="size-4" aria-hidden="true" /></span><div className="min-w-0"><dt className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Email</dt><dd className="mt-0.5 break-all text-sm font-semibold text-slate-900">{bilingual((lang) => displayValue(employee.email, lang))}</dd></div></div>
+            {/* BUG-D3-034: email gets the full row, so a normal address stays on one line;
+                only an address longer than the card wraps. */}
+            <dl className="grid min-w-0 gap-x-6 gap-y-4 [overflow-wrap:anywhere] sm:grid-cols-2">
+              <div className="flex items-center gap-3 sm:col-span-2"><span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600"><Mail className="size-4" aria-hidden="true" /></span><div className="min-w-0"><dt className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Email</dt><dd className="mt-0.5 text-sm font-semibold text-slate-900">{bilingual((lang) => displayValue(employee.email, lang))}</dd></div></div>
               <div className="flex items-center gap-3"><span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600"><Phone className="size-4" aria-hidden="true" /></span><div className="min-w-0"><dt className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{copy.phone}</dt><dd className="mt-0.5 text-sm font-semibold text-slate-900">{bilingual((lang) => displayValue(employee.phone, lang))}</dd></div></div>
               <div className="flex items-center gap-3"><span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600"><MapPin className="size-4" aria-hidden="true" /></span><div className="min-w-0"><dt className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{copy.location}</dt><dd className="mt-0.5 text-sm font-semibold text-slate-900">{bilingual((lang) => displayValue(employee.work_location, lang))}</dd></div></div>
               <div><dt className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{copy.identity}</dt><dd className="mt-0.5 text-sm font-semibold text-slate-900">{[employee.identity_type, employee.identity_number].filter(Boolean).join(" · ") || copy.unavailable}</dd></div>
@@ -410,7 +408,7 @@ export default async function EmployeeProfilePage({ params }: EmployeeProfilePag
           </ProfileSection>
 
           <ProfileSection title={copy.skills}>
-            {skills.length === 0 ? <EmptyState>{copy.noSkills}</EmptyState> : (
+            {skillsResult.error ? <EmptyState><LocalizedText id="Data keahlian belum dapat dimuat. Silakan coba lagi." en="Skills could not be loaded. Please try again." /></EmptyState> : skills.length === 0 ? <EmptyState>{copy.noSkills}</EmptyState> : (
               <div className="flex flex-wrap gap-2">
                 {skills.map((skill) => (
                   <span className="inline-flex max-w-full items-center rounded-full border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700" key={skill.competency_id} title={skill.evidence_notes || undefined}>
@@ -422,7 +420,7 @@ export default async function EmployeeProfilePage({ params }: EmployeeProfilePag
           </ProfileSection>
 
           <ProfileSection title={copy.certifications}>
-            {certifications.length === 0 ? <EmptyState>{copy.noCertifications}</EmptyState> : (
+            {certificationsResult.error ? <EmptyState><LocalizedText id="Data sertifikasi belum dapat dimuat. Silakan coba lagi." en="Certifications could not be loaded. Please try again." /></EmptyState> : certifications.length === 0 ? <EmptyState>{copy.noCertifications}</EmptyState> : (
               <div className="space-y-3">
                 {certifications.map((certification, index) => (
                   <article className="flex flex-col gap-3 border-b border-slate-100 pb-3 last:border-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between" key={`${certification.credential_id ?? certification.title ?? "certification"}-${index}`}>
@@ -435,13 +433,13 @@ export default async function EmployeeProfilePage({ params }: EmployeeProfilePag
           </ProfileSection>
 
           <ProfileSection title={copy.attendance}>
-            {attendances.length === 0 ? <EmptyState>{copy.noAttendance}</EmptyState> : (
+            {attendancesResult.error ? <EmptyState><LocalizedText id="Data kehadiran belum dapat dimuat. Silakan coba lagi." en="Attendance could not be loaded. Please try again." /></EmptyState> : attendances.length === 0 ? <EmptyState>{copy.noAttendance}</EmptyState> : (
               <><div className="grid grid-cols-3 gap-3 text-center"><div className="rounded-xl border border-emerald-200 bg-emerald-50 px-2 py-3"><p className="text-2xl font-bold text-emerald-700">{attendanceSummary.present}</p><p className="mt-1 text-[10px] font-bold uppercase tracking-wide text-emerald-700">{copy.present}</p></div><div className="rounded-xl border border-amber-200 bg-amber-50 px-2 py-3"><p className="text-2xl font-bold text-amber-700">{attendanceSummary.late}</p><p className="mt-1 text-[10px] font-bold uppercase tracking-wide text-amber-700">{copy.late}</p></div><div className="rounded-xl border border-red-200 bg-red-50 px-2 py-3"><p className="text-2xl font-bold text-red-700">{attendanceSummary.absent}</p><p className="mt-1 text-[10px] font-bold uppercase tracking-wide text-red-700">{copy.absent}</p></div></div><div className="mt-5 space-y-2 border-t border-slate-100 pt-4">{attendances.map((attendance, index) => (<article className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/60 bg-slate-50 px-3 py-2.5" key={`${attendance.date ?? "attendance"}-${index}`}><div><p className="text-xs font-bold text-slate-900">{bilingual((lang) => formatDate(attendance.date, lang))}</p><p className="mt-0.5 text-[11px] text-slate-500">{bilingual((lang) => formatTime(attendance.clock_in, lang))} – {bilingual((lang) => formatTime(attendance.clock_out, lang))}{attendance.notes ? ` · ${attendance.notes}` : ""}</p></div><HrmsStatusPill value={attendance.status} /></article>))}</div></>
             )}
           </ProfileSection>
 
           <ProfileSection title={copy.feedback} className="lg:col-span-2">
-            {feedbackRewards.length === 0 ? <EmptyState>{copy.noFeedback}</EmptyState> : (
+            {feedbackResult.error || rewardsResult.error ? <EmptyState><LocalizedText id="Data umpan balik dan reward belum dapat dimuat. Silakan coba lagi." en="Feedback and reward data could not be loaded. Please try again." /></EmptyState> : feedbackRewards.length === 0 ? <EmptyState>{copy.noFeedback}</EmptyState> : (
               <div className="grid gap-3 sm:grid-cols-2">
                 {feedbackRewards.map((feedbackReward) => (
                   <article className="min-w-0 rounded-lg border border-slate-200/60 bg-slate-50 p-4" key={feedbackReward.id}>

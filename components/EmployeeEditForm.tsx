@@ -1,13 +1,16 @@
 "use client";
 
+import Select from "@/components/ui/Select";
 import Link from "next/link";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { DepartmentOption, EmployeeProfile, PositionOption } from "@/types/employee";
-import { createClient } from "@/utils/supabase/client";
+import { updateEmployeeProfile } from "@/app/employees/actions";
 import { useLanguage } from "@/components/i18n/LanguageProvider";
 import { buttonClass, cardClass, inputClass, labelClass } from "@/components/ui/styles";
-import { hasEmployeeNameLetter, isValidIndonesianPhone } from "@/utils/employee-profile-validation";
+import EmployeeEmailField from "@/components/EmployeeEmailField";
+import { EMPLOYEE_LOCATION_MAX_LENGTH, EMPLOYEE_WORK_LOCATIONS, EMPLOYEE_NAME_MAX_LENGTH, EMPLOYEE_PHONE_MAX_DIGITS, EMPLOYEE_PHONE_MAX_LENGTH, allowsLimitedInput, allowsLimitedPhoneInput, employeeEmailForSave, exceedsEmployeeFieldLimit, hasEmployeeNameLetter, hasValidEmployeeNameFormat, isEmployeeWorkLocation, isValidIndonesianPhone } from "@/utils/employee-profile-validation";
+import DatePicker from "@/components/ui/DatePicker";
 
 interface EmployeeEditFormProps {
   employee: EmployeeProfile;
@@ -22,10 +25,6 @@ interface EmployeeEditFormState {
   positionId: string;
   departmentId: string;
   workLocation: string;
-}
-
-interface EmployeeUpdateResult {
-  employee_id: string;
 }
 
 type ValidatedField = "fullName" | "phone";
@@ -91,6 +90,7 @@ export default function EmployeeEditForm({ employee, departments, positions }: E
         phoneAllowedCharacters: "Hanya angka, spasi, tanda hubung, kurung, dan +.",
         phonePrefix: "Diawali 0 atau +62.",
         phoneLength: "Berisi 8–15 digit.",
+        phoneFormat: "Tanda hubung dan kurung harus digunakan dengan benar.",
         phoneOptional: "Nomor telepon opsional; boleh dikosongkan.",
       }
     : {
@@ -99,6 +99,7 @@ export default function EmployeeEditForm({ employee, departments, positions }: E
         phoneAllowedCharacters: "Use only digits, spaces, hyphens, parentheses, and +.",
         phonePrefix: "Starts with 0 or +62.",
         phoneLength: "Contains 8–15 digits.",
+        phoneFormat: "Use hyphens and parentheses correctly.",
         phoneOptional: "Phone number is optional; it may be left blank.",
       };
   const [formData, setFormData] = useState<EmployeeEditFormState>({
@@ -112,6 +113,7 @@ export default function EmployeeEditForm({ employee, departments, positions }: E
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [limitNotice, setLimitNotice] = useState<{ field: keyof EmployeeEditFormState; limit: number; digits?: boolean } | null>(null);
   const [touchedFields, setTouchedFields] = useState<Partial<Record<ValidatedField, boolean>>>({});
   const [focusedField, setFocusedField] = useState<ValidatedField | null>(null);
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
@@ -132,22 +134,47 @@ export default function EmployeeEditForm({ employee, departments, positions }: E
   );
 
   const updateField = <K extends keyof EmployeeEditFormState>(field: K, value: EmployeeEditFormState[K]) => {
+    const limit = field === "fullName" ? EMPLOYEE_NAME_MAX_LENGTH : field === "workLocation" ? EMPLOYEE_LOCATION_MAX_LENGTH : null;
+    if (limit !== null && !allowsLimitedInput(formData[field], value, limit)) {
+      setLimitNotice({ field, limit });
+      return;
+    }
+    if (field === "phone" && !allowsLimitedPhoneInput(formData.phone, value)) {
+      const digits = (value.match(/[0-9]/g)?.length ?? 0) > EMPLOYEE_PHONE_MAX_DIGITS;
+      setLimitNotice({ field, limit: digits ? EMPLOYEE_PHONE_MAX_DIGITS : EMPLOYEE_PHONE_MAX_LENGTH, digits });
+      return;
+    }
+    setLimitNotice((current) => current?.field === field ? null : current);
     setFormData((current) => ({ ...current, [field]: value }));
     setErrorMessage(null);
   };
+  const showLimitNotice = (field: keyof EmployeeEditFormState) => limitNotice?.field === field && <span className="mt-1 block text-xs text-amber-700" role="status">{language === "id" ? `Maksimal ${limitNotice.limit} ${limitNotice.digits ? "digit" : "karakter"}. Input yang melebihi batas tidak ditambahkan.` : `Maximum ${limitNotice.limit} ${limitNotice.digits ? "digits" : "characters"}. Input over the limit was not added.`}</span>;
 
   const trimmedName = formData.fullName.trim();
   const trimmedPhone = formData.phone.trim();
-  const fullNameInvalid = Boolean(trimmedName) && !hasEmployeeNameLetter(formData.fullName);
+  const nameTooLong = exceedsEmployeeFieldLimit(formData.fullName, EMPLOYEE_NAME_MAX_LENGTH);
+  const nameUnchanged = formData.fullName === (employee.full_name ?? "");
+  const nameFormatInvalid = Boolean(trimmedName) && !hasValidEmployeeNameFormat(formData.fullName);
+  const legacyNameNeedsReview = nameUnchanged && (nameFormatInvalid || nameTooLong);
+  const nameFormatMessage = language === "id" ? "Gunakan nama tanpa gelar: hanya huruf, spasi, tanda hubung, apostrof, atau titik untuk inisial." : "Enter a name without titles, using only letters, spaces, hyphens, apostrophes, or periods for initials.";
+  const legacyLocationNeedsReview = Boolean(formData.workLocation) && formData.workLocation === (employee.work_location ?? "") && !isEmployeeWorkLocation(formData.workLocation);
+  const locationTooLong = !legacyLocationNeedsReview && exceedsEmployeeFieldLimit(formData.workLocation, EMPLOYEE_LOCATION_MAX_LENGTH);
+  const nameLengthMessage = language === "id" ? `Nama pegawai maksimal ${EMPLOYEE_NAME_MAX_LENGTH} karakter.` : `Employee name must be at most ${EMPLOYEE_NAME_MAX_LENGTH} characters.`;
+  const locationLengthMessage = language === "id" ? `Lokasi kerja maksimal ${EMPLOYEE_LOCATION_MAX_LENGTH} karakter.` : `Work location must be at most ${EMPLOYEE_LOCATION_MAX_LENGTH} characters.`;
+  const emailDomainError = language === "id" ? "Masukkan email Andima yang valid, misalnya nama.pegawai@andima.co.id." : "Enter a valid Andima email, for example name@andima.co.id.";
+  const fullNameInvalid = nameFormatInvalid && !legacyNameNeedsReview;
   const phoneInvalid = Boolean(trimmedPhone) && !isValidIndonesianPhone(formData.phone);
+  const legacyPhoneNeedsReview = formData.phone === (employee.phone ?? "") && phoneInvalid;
   const showNameValidation = Boolean(touchedFields.fullName || hasAttemptedSubmit);
   const showPhoneValidation = Boolean(touchedFields.phone || hasAttemptedSubmit);
   const nameError = !showNameValidation
     ? null
     : !formData.fullName.trim()
       ? copy.nameRequired
-      : fullNameInvalid
-        ? copy.nameInvalid
+      : nameTooLong && !legacyNameNeedsReview
+        ? nameLengthMessage
+        : fullNameInvalid
+        ? nameFormatMessage
         : null;
   const phoneError = showPhoneValidation && phoneInvalid ? copy.phoneInvalid : null;
 
@@ -159,6 +186,14 @@ export default function EmployeeEditForm({ employee, departments, positions }: E
     {
       label: validationCopy.nameLetter,
       status: !trimmedName ? "neutral" : hasEmployeeNameLetter(formData.fullName) ? "valid" : "incomplete",
+    },
+    {
+      label: language === "id" ? "Format nama tanpa gelar sesuai aturan." : "Name format without titles follows the rules.",
+      status: !trimmedName ? "neutral" : nameFormatInvalid ? (legacyNameNeedsReview ? "incomplete" : "invalid") : "valid",
+    },
+    {
+      label: language === "id" ? `Maksimal ${EMPLOYEE_NAME_MAX_LENGTH} karakter.` : `At most ${EMPLOYEE_NAME_MAX_LENGTH} characters.`,
+      status: !trimmedName ? "neutral" : nameTooLong ? (legacyNameNeedsReview ? "incomplete" : "invalid") : "valid",
     },
   ];
 
@@ -188,6 +223,10 @@ export default function EmployeeEditForm({ employee, departments, positions }: E
     },
     { label: validationCopy.phonePrefix, status: phonePrefixStatus },
     { label: validationCopy.phoneLength, status: phoneLengthStatus },
+    {
+      label: validationCopy.phoneFormat,
+      status: !trimmedPhone ? "neutral" : phonePrefixStatus === "valid" && phoneLengthStatus === "valid" ? (isValidIndonesianPhone(trimmedPhone) ? "valid" : "invalid") : "incomplete",
+    },
   ];
 
   const nameProgressStatus = getAggregateStatus(nameRequirements);
@@ -213,13 +252,15 @@ export default function EmployeeEditForm({ employee, departments, positions }: E
 
   const validateForm = () => {
     if (!formData.fullName.trim()) return copy.nameRequired;
-    if (!hasEmployeeNameLetter(formData.fullName)) return copy.nameInvalid;
+    if (nameFormatInvalid && !legacyNameNeedsReview) return nameFormatMessage;
+    if (nameTooLong && !legacyNameNeedsReview) return nameLengthMessage;
     if (!isValidIndonesianPhone(formData.phone)) return copy.phoneInvalid;
     if (!formData.email.trim()) return copy.emailRequired;
-    if (!/^\S+@\S+\.\S+$/.test(formData.email.trim())) return copy.emailInvalid;
+    if (!employeeEmailForSave(formData.email, employee.email)) return emailDomainError;
     if (!formData.departmentId) return copy.departmentRequired;
     if (!formData.positionId) return copy.positionRequired;
     if (!formData.workLocation.trim()) return copy.locationRequired;
+    if (locationTooLong) return locationLengthMessage;
 
     const position = positions.find((item) => item.id === formData.positionId);
     if (!position || position.department_id !== formData.departmentId) {
@@ -244,27 +285,21 @@ export default function EmployeeEditForm({ employee, departments, positions }: E
     setIsSubmitting(true);
 
     try {
-      const supabase = createClient();
-      const { data, error } = await supabase
-        .rpc("d3_update_b2_employee_profile", {
-          p_b2_register_id: employee.b2_register_id,
-          p_full_name: formData.fullName.trim(),
-          p_email: formData.email.trim(),
-          p_phone: formData.phone.trim() || null,
-          p_position_id: formData.positionId,
-          p_department_id: formData.departmentId,
-          p_work_location: formData.workLocation.trim(),
-        })
-        .maybeSingle()
-        .returns<EmployeeUpdateResult>();
+      const result = await updateEmployeeProfile(employee.b2_register_id, formData);
 
-      if (error) {
-        if (error.code === "42501") {
+      if (!result.employeeId) {
+        if (result.errorCode === "PROFILE_FINAL") {
+          setErrorMessage(language === "id" ? "Profil tidak dapat diedit karena pegawai sudah tidak aktif." : "This profile cannot be edited because the employee has left.");
+        } else if (result.errorCode === "42501") {
           setErrorMessage(copy.unauthorized);
-        } else if (error.code === "23505") {
+        } else if (result.errorCode === "23505") {
           setErrorMessage(copy.duplicateEmail);
-        } else if (error.code === "22023") {
+        } else if (result.errorCode === "22023") {
           setErrorMessage(copy.profileInvalid);
+        } else if (result.errorCode === "EMAIL_DOMAIN") {
+          setErrorMessage(emailDomainError);
+        } else if (result.errorCode === "NAME_FORMAT") {
+          setErrorMessage(nameFormatMessage);
         } else {
           setErrorMessage(copy.updateFailed);
         }
@@ -273,15 +308,10 @@ export default function EmployeeEditForm({ employee, departments, positions }: E
         return;
       }
 
-      if (!data) {
-        setErrorMessage(copy.unauthorized);
-        setIsSubmitting(false);
-        return;
-      }
-
+      const savedEmployeeId = result.employeeId;
       setSuccessMessage(copy.success);
       window.setTimeout(() => {
-        router.replace(`/employees/${encodeURIComponent(data.employee_id)}`);
+        router.replace(`/employees/${encodeURIComponent(savedEmployeeId)}`);
         router.refresh();
       }, 500);
     } catch {
@@ -307,15 +337,20 @@ export default function EmployeeEditForm({ employee, departments, positions }: E
                   markTouched("fullName");
                   setFocusedField((current) => (current === "fullName" ? null : current));
                 }}
-                aria-invalid={Boolean(nameError) || undefined}
+                aria-invalid={Boolean(nameError || (!legacyNameNeedsReview && (nameFormatInvalid || nameTooLong))) || undefined}
                 aria-describedby={focusedField === "fullName" ? "employee-name-requirements" : nameError ? "employee-name-error" : undefined}
                 required
               />
               {focusedField === "fullName" && <ValidationChecklist id="employee-name-requirements" requirements={nameRequirements} />}
+              {focusedField === "fullName" && <span className="mt-1 block text-xs text-slate-500">{language === "id" ? "Tanda hijau hanya menunjukkan format, bukan verifikasi identitas." : "A green indicator checks format only; it does not verify identity."}</span>}
               {focusedField !== "fullName" && nameError && <span id="employee-name-error" className="mt-1 block text-xs font-normal text-red-600" role="alert">{nameError}</span>}
+              {legacyNameNeedsReview && <span className="mt-1 block text-xs text-red-700" role="status">{language === "id" ? "Nama lama perlu ditinjau. Nama tetap disimpan seperti semula jika tidak diubah." : "Review this existing name. It remains unchanged unless edited."}</span>}
+              {showLimitNotice("fullName")}
             </label>
             <label className="block"><span className={labelClass}>{language === "id" ? "ID Pegawai" : "Employee ID"}</span><input className={fieldClassName(false)} value={employee.employee_id} disabled /><span className="mt-1 block text-xs font-normal text-slate-500">{copy.fromB2}</span></label>
-            <label className="block"><span className={labelClass}>Email <span className="text-red-600">*</span></span><input className={fieldClassName(Boolean(errorMessage && !formData.email.trim()))} type="email" value={formData.email} onChange={(event) => updateField("email", event.target.value)} required /></label>
+            <div>
+              <EmployeeEmailField id="employee-email" value={formData.email} existingEmail={employee.email} language={language} readOnly onChange={() => {}} />
+            </div>
             <label className="block">
               <span className={labelClass}>{copy.phone}</span>
               <input
@@ -331,7 +366,7 @@ export default function EmployeeEditForm({ employee, departments, positions }: E
                   setFocusedField((current) => (current === "phone" ? null : current));
                 }}
                 aria-invalid={Boolean(phoneError) || undefined}
-                aria-describedby={focusedField === "phone" ? "employee-phone-requirements" : phoneError ? "employee-phone-error" : undefined}
+                aria-describedby={[focusedField === "phone" ? "employee-phone-requirements" : phoneError ? "employee-phone-error" : null, legacyPhoneNeedsReview ? "employee-phone-review" : null].filter(Boolean).join(" ") || undefined}
               />
               {focusedField === "phone" && (
                 <>
@@ -340,16 +375,18 @@ export default function EmployeeEditForm({ employee, departments, positions }: E
                 </>
               )}
               {focusedField !== "phone" && phoneError && <span id="employee-phone-error" className="mt-1 block text-xs font-normal text-red-600" role="alert">{phoneError}</span>}
+              {legacyPhoneNeedsReview && <span id="employee-phone-review" className="mt-1 block text-xs text-red-700" role="status">{language === "id" ? "Nomor telepon lama perlu ditinjau karena formatnya tidak sesuai. Perbaiki sebelum menyimpan perubahan." : "Review this existing phone number because its format is invalid. Correct it before saving changes."}</span>}
+              {showLimitNotice("phone")}
             </label>
-            <label className="block"><span className={labelClass}>{copy.joinDate}</span><input className={fieldClassName(false)} type="date" value={employee.join_date?.slice(0, 10) ?? ""} disabled /><span className="mt-1 block text-xs font-normal text-slate-500">{copy.fromB2}</span></label>
+            <label className="block"><span className={labelClass}>{copy.joinDate}</span><DatePicker triggerClassName={fieldClassName(false)} ariaLabel={copy.joinDate} value={employee.join_date?.slice(0, 10) ?? ""} disabled /><span className="mt-1 block text-xs font-normal text-slate-500">{copy.fromB2}</span></label>
           </div>
         </section>
         <section className={`mt-6 p-5 sm:p-6 ${cardClass}`}>
           <div className="flex flex-col gap-1 border-b border-slate-100 pb-5"><h2 className="text-base font-bold text-slate-900">{copy.work}</h2><p className="text-sm text-slate-500">{copy.workDescription}</p></div>
           <div className="mt-6 grid gap-x-6 gap-y-5 md:grid-cols-2">
-            <label className="block"><span className={labelClass}>{copy.department} <span className="text-red-600">*</span></span><select className={fieldClassName(Boolean(errorMessage && !formData.departmentId))} value={formData.departmentId} onChange={(event) => { const departmentId = event.target.value; setFormData((current) => ({ ...current, departmentId, positionId: current.positionId && positions.find((position) => position.id === current.positionId)?.department_id === departmentId ? current.positionId : "" })); }} required><option value="">{copy.selectDepartment}</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.name} ({department.code})</option>)}</select></label>
-            <label className="block"><span className={labelClass}>{copy.position} <span className="text-red-600">*</span></span><select className={fieldClassName(Boolean(errorMessage && !formData.positionId))} value={formData.positionId} onChange={(event) => updateField("positionId", event.target.value)} disabled={!formData.departmentId} required><option value="">{formData.departmentId ? copy.selectPosition : copy.chooseDepartment}</option>{availablePositions.map((position) => <option key={position.id} value={position.id}>{position.title} ({position.code})</option>)}</select></label>
-            <label className="block"><span className={labelClass}>{copy.location} <span className="text-red-600">*</span></span><input className={fieldClassName(Boolean(errorMessage && !formData.workLocation.trim()))} value={formData.workLocation} onChange={(event) => updateField("workLocation", event.target.value)} required /></label>
+            <label className="block"><span className={labelClass}>{copy.department} <span className="text-red-600">*</span></span><Select name="departmentId" required invalid={Boolean(errorMessage && !formData.departmentId)} placeholder={copy.selectDepartment} value={formData.departmentId} onChange={(next) => { const departmentId = next; setFormData((current) => ({ ...current, departmentId, positionId: current.positionId && positions.find((position) => position.id === current.positionId)?.department_id === departmentId ? current.positionId : "" })); }} options={departments.map((department) => ({ value: department.id, label: `${department.name} (${department.code})` }))} /></label>
+            <label className="block"><span className={labelClass}>{copy.position} <span className="text-red-600">*</span></span><Select name="positionId" required invalid={Boolean(errorMessage && !formData.positionId)} disabled={!formData.departmentId} placeholder={formData.departmentId ? copy.selectPosition : copy.chooseDepartment} value={formData.positionId} onChange={(next) => updateField("positionId", next)} options={availablePositions.map((position) => ({ value: position.id, label: `${position.title} (${position.code})` }))} /></label>
+            <label className="block"><span className={labelClass}>{copy.location} <span className="text-red-600">*</span></span><Select name="workLocation" required ariaDescribedBy={legacyLocationNeedsReview ? "employee-location-review" : undefined} invalid={Boolean(errorMessage && !formData.workLocation.trim())} placeholder={language === "id" ? "Pilih lokasi kerja" : "Select work location"} value={formData.workLocation} onChange={(next) => updateField("workLocation", next)} options={[...(legacyLocationNeedsReview ? [{ value: formData.workLocation, label: formData.workLocation, disabled: true }] : []), ...EMPLOYEE_WORK_LOCATIONS.map((location) => ({ value: location, label: location }))]} />{legacyLocationNeedsReview && <span id="employee-location-review" className="mt-1 block text-xs text-red-700" role="status">{language === "id" ? "Lokasi lama perlu ditinjau. Pilih lokasi yang tersedia jika ingin mengubahnya." : "Review this existing location. Choose an available location to change it."}</span>}</label>
           </div>
         </section>
       </fieldset>

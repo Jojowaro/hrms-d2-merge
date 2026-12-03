@@ -12,5 +12,5 @@ export default async function NewRewardPage() {
   if (!canCreate) notFound();
   const employees = await getEmployeeOptions();
   const copyText = { id: { back: "Kembali ke Dashboard", title: "Ajukan apresiasi", description: "Ajukan penghargaan pegawai melalui formulir bertahap." }, en: { back: "Back to Dashboard", title: "Submit a reward", description: "Request employee recognition through a step-by-step form." } }; const copy = localizedCopy(copyText);
-  return <section className="mx-auto max-w-3xl space-y-5"><FeedbackRewardHeader eyebrow="HRMS · Reward" backHref="/feedback-reward/reward" backLabel={copy.back} title={copy.title} description={copy.description} /><CreateRecordWizard kind="reward" employees={employees} /></section>;
+  return <section className="mx-auto max-w-3xl space-y-5"><FeedbackRewardHeader backHref="/feedback-reward/reward" backLabel={copy.back} title={copy.title} description={copy.description} /><CreateRecordWizard kind="reward" employees={employees} /></section>;
 }

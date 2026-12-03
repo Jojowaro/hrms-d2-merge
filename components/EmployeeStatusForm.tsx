@@ -1,5 +1,6 @@
 "use client";
 
+import Select from "@/components/ui/Select";
 import Link from "next/link";
 import { FormEvent, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -7,7 +8,7 @@ import HrmsStatusPill, { hrmsStatusLabel } from "@/components/hrms/HrmsStatusPil
 import { updateEmployeeEmploymentStatus } from "@/app/employees/actions";
 import { employmentStatuses, type EmploymentStatus } from "@/types/employee";
 import { useLanguage } from "@/components/i18n/LanguageProvider";
-import { buttonClass, cardClass, inputClass, labelClass } from "@/components/ui/styles";
+import { buttonClass, cardClass, labelClass } from "@/components/ui/styles";
 
 interface EmployeeStatusFormProps {
   employee: {
@@ -104,20 +105,7 @@ export default function EmployeeStatusForm({ employee }: EmployeeStatusFormProps
 
         <label className="mt-6 block">
           <span className={labelClass}>{copy.new} <span className="text-red-600">*</span></span>
-          <select
-            className={inputClass(errorMessage ? "border-red-500! focus:border-red-600! focus:ring-red-100!" : "")}
-            value={selectedStatus}
-            onChange={(event) => setSelectedStatus(event.target.value as EmploymentStatus | "")}
-            disabled={isSubmitting || isFinalStatus}
-            required
-          >
-            <option value="">{copy.select}</option>
-            {selectableStatuses.map((status) => (
-              <option key={status} value={status}>
-                {hrmsStatusLabel(status, language)}
-              </option>
-            ))}
-          </select>
+          <Select name="employmentStatus" required invalid={Boolean(errorMessage)} disabled={isSubmitting || isFinalStatus} placeholder={copy.select} value={selectedStatus} onChange={(next) => setSelectedStatus(next as EmploymentStatus | "")} options={selectableStatuses.map((status) => ({ value: status, label: hrmsStatusLabel(status, language) }))} />
           {isFinalStatus
             ? <p className="mt-2 text-xs font-medium text-amber-700">{copy.finalized}</p>
             : isUnchanged && <p className="mt-2 text-xs font-medium text-slate-500">{copy.unchanged}</p>}

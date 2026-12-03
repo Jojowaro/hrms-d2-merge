@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSupabaseUrl, getSupabaseKey } from '@/app/squad-d2/src/lib/supabaseServer';
+import { getNeonSql } from '@/app/squad-d2/src/lib/supabaseServer';
 
 export const dynamic = 'force-dynamic';
 
@@ -55,30 +55,20 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const baseUrl = getSupabaseUrl().replace(/\/$/, '');
-  const supabaseKey = getSupabaseKey();
-  const headers = {
-    Authorization: `Bearer ${supabaseKey}`,
-    apikey: supabaseKey,
-  };
-
   try {
-    // 2. Tarik data dari tabel/view ber-prefix d2_ secara paralel
-    const [acceptedRes, candidatesRes, historyRes, evalRes] = await Promise.all([
-      // View karyawan diterima untuk perhitungan Time-to-Hire
-      fetch(`${baseUrl}/rest/v1/d2_accepted_employees?select=*`, { headers, cache: 'no-store' }),
-      // Data seluruh kandidat
-      fetch(`${baseUrl}/rest/v1/d2_candidates?select=*`, { headers, cache: 'no-store' }),
-      // Riwayat aplikasi pelamar
-      fetch(`${baseUrl}/rest/v1/d2_application_history?is_deleted=eq.false&select=*`, { headers, cache: 'no-store' }),
-      // Evaluasi Fit & Proper untuk rekap Skill Gap
-      fetch(`${baseUrl}/rest/v1/d2_fit_proper_evaluations?is_deleted=eq.false&select=*`, { headers, cache: 'no-store' }).catch(() => null),
-    ]);
+    const sql = getNeonSql();
 
-    const acceptedRows: any[] = acceptedRes.ok ? await acceptedRes.json() : [];
-    const candidateRows: any[] = candidatesRes.ok ? await candidatesRes.json() : [];
-    const historyRows: any[] = historyRes.ok ? await historyRes.json() : [];
-    const evalRows: any[] = evalRes && evalRes.ok ? await evalRes.json().catch(() => []) : [];
+    // 2. Tarik data dari tabel/view ber-prefix d2_ secara paralel via Neon SQL
+    const [acceptedRows, candidateRows, historyRows, evalRows] = await Promise.all([
+      // View karyawan diterima untuk perhitungan Time-to-Hire (safe fallback jika view belum dibuat)
+      sql`SELECT * FROM d2_accepted_employees`.catch(() => []),
+      // Data seluruh kandidat
+      sql`SELECT * FROM d2_candidates`.catch(() => []),
+      // Riwayat aplikasi pelamar
+      sql`SELECT * FROM d2_application_history WHERE is_deleted = false`.catch(() => []),
+      // Evaluasi Fit & Proper untuk rekap Skill Gap
+      sql`SELECT * FROM d2_fit_proper_evaluations WHERE is_deleted = false`.catch(() => []),
+    ]);
 
     // Filter kandidat aktif (bukan soft-deleted)
     const validCandidates = candidateRows.filter(

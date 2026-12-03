@@ -1,6 +1,6 @@
 import { LocalizedText } from "@/components/i18n/LocalizedText";
 import { SkeletonBlock, SkeletonTopBar } from "@/components/hrms/Skeleton";
-import { cardClass, pageBgClass } from "@/components/ui/styles";
+import { cardClass, pageBgClass, shellContentClass } from "@/components/ui/styles";
 
 // Same grey page, padding, and cards as the profile page (HrmsShell), so the
 // layout does not change colour when the data arrives.
@@ -10,7 +10,7 @@ export default function EmployeeProfileLoading() {
       <span className="sr-only"><LocalizedText id="Memuat profil pegawai…" en="Loading employee profile…" /></span>
       <SkeletonTopBar />
       <main className="px-4 py-6 sm:px-6 lg:px-8 lg:py-8" aria-hidden="true">
-        <div className="mx-auto max-w-[1240px] space-y-6 xl:space-y-7">
+        <div className={`${shellContentClass} space-y-6 xl:space-y-7`}>
           <div className="space-y-3"><SkeletonBlock className="h-4 w-32" /><SkeletonBlock className="h-7 w-52 max-w-full" /></div>
           <div className={`${cardClass} p-6 sm:p-8`}>
             <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:gap-6">

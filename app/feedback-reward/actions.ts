@@ -132,8 +132,9 @@ export async function updateFeedbackProgress(form: FormData): Promise<ActionResu
     return reject("invalid_transition", "Status hanya dapat dilanjutkan satu tahap, dan pegawai tidak dapat menyelesaikan feedback.");
   }
 
-  const result = await supabase.from("d3_employee_feedback").update({ follow_up_status: status, progress_note: progress_note || null }).eq("id", id);
+  const result = await supabase.from("d3_employee_feedback").update({ follow_up_status: status, progress_note: progress_note || null }).eq("id", id).eq("follow_up_status", current.follow_up_status).select("id").maybeSingle();
   if (result.error) return fail(result.error, "update_feedback_progress");
+  if (!result.data) return reject("invalid_transition", "Status feedback telah berubah atau tidak dapat diperbarui. Muat ulang dan coba lagi.");
   revalidatePath("/feedback-reward", "layout");
   return { success: true };
 }
@@ -166,8 +167,9 @@ export async function updateRewardStatus(form: FormData): Promise<ActionResult> 
   if (status === "APPROVED") { payload.approved_by = access.employee_id; payload.approved_at = new Date().toISOString(); }
   // A published reward is the public recognition step.
   if (status === "PUBLISHED") payload.visibility = "PUBLIC";
-  const result = await supabase.from("d3_employee_rewards").update(payload).eq("id", id).eq("status", current.status);
+  const result = await supabase.from("d3_employee_rewards").update(payload).eq("id", id).eq("status", current.status).select("id").maybeSingle();
   if (result.error) return fail(result.error, "update_reward_status");
+  if (!result.data) return reject("invalid_transition", "Status reward telah berubah atau tidak dapat diperbarui. Muat ulang dan coba lagi.");
   revalidatePath("/feedback-reward", "layout");
   return { success: true };
 }
@@ -176,8 +178,9 @@ export async function markNotificationRead(form: FormData): Promise<ActionResult
   const { supabase } = await getFeedbackContext();
   const id = line(form, "id");
   if (!uuid(id)) return reject("invalid_input", "Notifikasi tidak valid.");
-  const result = await supabase.from("d3_feedback_reward_notifications").update({ read_at: new Date().toISOString() }).eq("id", id);
+  const result = await supabase.from("d3_feedback_reward_notifications").update({ read_at: new Date().toISOString() }).eq("id", id).select("id").maybeSingle();
   if (result.error) return fail(result.error, "mark_notification_read");
+  if (!result.data) return reject("not_found", "Notifikasi tidak ditemukan atau tidak dapat diakses.");
   revalidatePath("/feedback-reward", "layout");
   return { success: true };
 }

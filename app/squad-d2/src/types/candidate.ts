@@ -52,6 +52,7 @@ export interface Candidate {
   id: string;
   job_id: string;
   full_name: string;
+  gender?: string | null;
   nik?: string | null;
   email: string;
   phone_number?: string | null;
@@ -164,6 +165,7 @@ export interface AuditLog {
 
 export interface CandidateSubmissionInput {
   fullName: string;
+  gender?: string;
   email: string;
   phoneNumber?: string;
   registrationWay: RegistrationWayUi | RegistrationWayDb;

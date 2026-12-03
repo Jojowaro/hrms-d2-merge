@@ -1,5 +1,5 @@
-import { PageSkeleton } from "@/components/hrms/Skeleton";
+import FeedbackRewardLoadingSkeleton from "@/components/feedback-reward/FeedbackRewardLoadingSkeleton";
 
 export default function RewardListLoading() {
-  return <PageSkeleton contained={false} />;
+  return <FeedbackRewardLoadingSkeleton />;
 }

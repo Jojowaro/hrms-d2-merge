@@ -1,6 +1,6 @@
 // Metadata skema public di Neon (kolom, tipe, primary key, foreign key) untuk menerjemahkan
 // request PostgREST ke SQL. Di-cache beberapa menit.
-import type { PoolClient } from "pg";
+import type { NeonTableQuery } from "@/lib/neon/prisma";
 import { getPool } from "@/lib/neon/db";
 import { VIRTUAL_RELATIONS } from "@/lib/neon/d4-rules";
 
@@ -18,7 +18,8 @@ export type FunctionInfo = {
   args: { name: string; type: string }[];
 };
 
-const CACHE_MS = 5 * 60_000;
+const CACHE_MS = 30 * 60_000;
+const HRMS_TABLE_REGEX = "^(d[1-4]_|b2_register$|b3_log_login$|position_requirements$|view_employee_certifications$)";
 
 /**
  * Relasi "virtual": ada di Supabase dulu, tapi sengaja TIDAK dibuat sebagai foreign key di Neon karena menyentuh
@@ -49,8 +50,9 @@ async function loadSchema(): Promise<SchemaInfo> {
       join pg_namespace n on n.oid = c.relnamespace
       join pg_type t on t.oid = a.atttypid
       where n.nspname = 'public' and c.relkind in ('r', 'v', 'm', 'p', 'f')
+        and c.relname ~ $1
         and a.attnum > 0 and not a.attisdropped
-      order by c.relname, a.attnum`),
+      order by c.relname, a.attnum`, [HRMS_TABLE_REGEX]),
     pool.query<{ conname: string; contype: string; table_name: string; cols: string[]; ref_table: string | null; ref_cols: string[] }>(`
       select con.conname, con.contype::text as contype, c.relname as table_name,
              array(select a.attname::text from unnest(con.conkey) with ordinality k(num, ord)
@@ -64,7 +66,8 @@ async function loadSchema(): Promise<SchemaInfo> {
       left join pg_class fc on fc.oid = con.confrelid
       left join pg_namespace fn on fn.oid = fc.relnamespace
       where n.nspname = 'public' and con.contype in ('p', 'f')
-        and (con.contype = 'p' or fn.nspname = 'public')`),
+        and c.relname ~ $1
+        and (con.contype = 'p' or fn.nspname = 'public')`, [HRMS_TABLE_REGEX]),
   ]);
 
   const tables = new Map<string, TableInfo>();
@@ -133,7 +136,7 @@ export async function getSchema(): Promise<SchemaInfo> {
 }
 
 /** Cari fungsi di schema tertentu ("public" atau "pg_temp" untuk fungsi D3 hasil porting). */
-export async function getFunction(client: PoolClient, schema: "public" | "pg_temp", name: string): Promise<FunctionInfo | null> {
+export async function getFunction(client: NeonTableQuery, schema: "public" | "pg_temp", name: string): Promise<FunctionInfo | null> {
   const result = await client.query<{
     proname: string;
     proretset: boolean;

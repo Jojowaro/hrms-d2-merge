@@ -4,6 +4,9 @@ import PageCapsule from "@/components/ui/PageCapsule";
 import PaginationInfo from "@/components/ui/PaginationInfo";
 import { paginationClass as p } from "@/components/ui/pagination";
 
+// Ukuran halaman awal untuk tabel D3 (pilihan lain dari PAGE_SIZE_OPTIONS gabungan).
+export const DEFAULT_TABLE_PAGE_SIZE = 10;
+
 type TablePaginationProps = {
   page: number;
   pageSize: number;

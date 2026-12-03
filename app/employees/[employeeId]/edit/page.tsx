@@ -105,6 +105,10 @@ export default async function EditEmployeePage({ params }: EditEmployeePageProps
     );
   }
 
+  if (["RESIGNED", "TERMINATED"].includes((b2Employee.employment_status ?? "").trim().toUpperCase())) {
+    return <HrmsShell userEmail={user.email} userRole={userRole}><section className="mx-auto max-w-5xl rounded-2xl border border-slate-200 bg-white p-6"><p><LocalizedText id="Profil tidak dapat diedit karena pegawai sudah tidak aktif." en="This profile cannot be edited because the employee has left." /></p><BackLink className="mt-4" href={`/employees/${encodeURIComponent(employeeId)}`}><LocalizedText id="Kembali ke profil pegawai" en="Back to employee profile" /></BackLink></section></HrmsShell>;
+  }
+
   const { data: b2Source, error: b2SourceError } = await supabase
     .from("d3_b2_employee_sources")
     .select("employee_id")
@@ -286,8 +290,7 @@ export default async function EditEmployeePage({ params }: EditEmployeePageProps
         <BackLink href={`/employees/${encodeURIComponent(employee.employee_id)}`}>{copy.back}</BackLink>
 
         <header>
-          <p className={pageTitleClass.eyebrow}>{copy.eyebrow}</p>
-          <h1 className={`mt-1 ${pageTitleClass.title}`}>{copy.title}</h1>
+          <h1 className={pageTitleClass.title}>{copy.title}</h1>
           <p className={pageTitleClass.subtitle}><LocalizedText id={`Perbarui informasi profil untuk ${employee.full_name}.`} en={`Update profile information for ${employee.full_name}.`} /></p>
         </header>
 

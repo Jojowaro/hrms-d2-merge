@@ -12,5 +12,5 @@ export default async function NewFeedbackPage() {
   if (!canCreate) notFound();
   const employees = await getEmployeeOptions();
   const copyText = { id: { back: "Kembali ke Dashboard", title: "Beri umpan balik", description: "Catat perkembangan dan tindak lanjut pegawai melalui formulir bertahap." }, en: { back: "Back to Dashboard", title: "Give feedback", description: "Record employee growth and follow-up through a step-by-step form." } }; const copy = localizedCopy(copyText);
-  return <section className="mx-auto max-w-3xl space-y-5"><FeedbackRewardHeader eyebrow="HRMS · Feedback" backHref="/feedback-reward/feedback" backLabel={copy.back} title={copy.title} description={copy.description} /><CreateRecordWizard kind="feedback" employees={employees} /></section>;
+  return <section className="mx-auto max-w-3xl space-y-5"><FeedbackRewardHeader backHref="/feedback-reward/feedback" backLabel={copy.back} title={copy.title} description={copy.description} /><CreateRecordWizard kind="feedback" employees={employees} /></section>;
 }

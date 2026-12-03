@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { currentD3EmployeeId } from "@/lib/d3-employee-id";
 
 // Ticket notifications shown by the bell in the shared header. The rules are
 // the ones the ticket page has always used, moved here so every D3 page can
@@ -171,7 +172,7 @@ export async function loadTicketNotificationSource(supabase: SupabaseClient): Pr
 
   const [{ data: access }, { data: viewerEmployeeId }] = await Promise.all([
     supabase.from("b2_register").select("app_role").eq("auth_user_id", user.id).eq("is_active", true).maybeSingle(),
-    supabase.rpc("d3_current_legacy_employee_uuid"),
+    currentD3EmployeeId(supabase, user.id),
   ]);
   const role = access?.app_role as NotificationRole | undefined;
   if (!role || typeof viewerEmployeeId !== "string" || !viewerEmployeeId) return null;

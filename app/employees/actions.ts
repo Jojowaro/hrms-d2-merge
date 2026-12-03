@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { getD3AppRole } from "@/utils/employee-access";
 import { createClient } from "@/utils/supabase/server";
+import { EMPLOYEE_ID_MAX_LENGTH, EMPLOYEE_IDENTITY_MAX_LENGTH, EMPLOYEE_NAME_MAX_LENGTH, EMPLOYEE_PHONE_MAX_LENGTH, employeeEmailForSave, exceedsEmployeeFieldLimit, hasValidEmployeeNameFormat, isEmployeeWorkLocation, isValidIndonesianPhone } from "@/utils/employee-profile-validation";
+import { EARLIEST_DATE, isIsoDateWithin, JOIN_DATE_MAX_DAYS_AHEAD, shiftLocalIsoDate } from "@/lib/input-limits";
 
 const employmentStatuses = new Set([
   "PERMANENT",
@@ -71,6 +73,85 @@ async function requireHr() {
   }
 
   return { supabase, user, message: null };
+}
+
+interface EmployeeProfileInput {
+  fullName: string;
+  email: string;
+  phone: string;
+  positionId: string;
+  departmentId: string;
+  workLocation: string;
+}
+
+interface NewEmployeeInput extends EmployeeProfileInput {
+  employeeId: string;
+  identityType: string;
+  identityNumber: string;
+  joinDate: string;
+  employmentStatus: string;
+}
+
+type EmployeeWriteResult = { employeeId: string; errorCode?: never } | { employeeId?: never; errorCode: string };
+
+export async function createEmployeeProfile(input: NewEmployeeInput): Promise<EmployeeWriteResult> {
+  const { supabase, user } = await requireHr();
+  if (!user) return { errorCode: "42501" };
+  if (!hasValidEmployeeNameFormat(input.fullName) || exceedsEmployeeFieldLimit(input.fullName, EMPLOYEE_NAME_MAX_LENGTH)) return { errorCode: "NAME_FORMAT" };
+  if (!isEmployeeWorkLocation(input.workLocation)) return { errorCode: "LOCATION_INVALID" };
+  const email = employeeEmailForSave(input.email);
+  if (!email) return { errorCode: "EMAIL_DOMAIN" };
+  // The browser limits these too; checking again here keeps a direct request
+  // from saving over-long or malformed values.
+  const employeeId = input.employeeId.trim();
+  if (!employeeId || exceedsEmployeeFieldLimit(employeeId, EMPLOYEE_ID_MAX_LENGTH)) return { errorCode: "FIELD_INVALID" };
+  if (exceedsEmployeeFieldLimit(input.identityNumber.trim(), EMPLOYEE_IDENTITY_MAX_LENGTH)) return { errorCode: "FIELD_INVALID" };
+  if (input.phone.trim() && (exceedsEmployeeFieldLimit(input.phone.trim(), EMPLOYEE_PHONE_MAX_LENGTH) || !isValidIndonesianPhone(input.phone))) return { errorCode: "FIELD_INVALID" };
+  if (!isIsoDateWithin(input.joinDate, EARLIEST_DATE, shiftLocalIsoDate(JOIN_DATE_MAX_DAYS_AHEAD))) return { errorCode: "FIELD_INVALID" };
+  const { data, error } = await supabase.from("d3_employee").insert({
+    employee_id: employeeId, full_name: input.fullName.trim(), email,
+    phone: input.phone.trim() || null, identity_type: input.identityType.trim() || null,
+    identity_number: input.identityNumber.trim() || null, join_date: input.joinDate,
+    employment_status: input.employmentStatus, position_id: input.positionId,
+    department_id: input.departmentId, work_location: input.workLocation.trim(),
+  }).select("employee_id").single().returns<{ employee_id: string }>();
+  if (error || !data) {
+    const details = `${error?.message ?? ""} ${error?.details ?? ""}`.toLowerCase();
+    if (error?.code === "23505" && details.includes("employee_id")) return { errorCode: "DUPLICATE_ID" };
+    if (error?.code === "23505" && details.includes("email")) return { errorCode: "DUPLICATE_EMAIL" };
+    return { errorCode: error?.code ?? "UNKNOWN" };
+  }
+  return { employeeId: data.employee_id };
+}
+
+export async function updateEmployeeProfile(b2RegisterId: string, input: EmployeeProfileInput): Promise<EmployeeWriteResult> {
+  if (!isUuid(b2RegisterId)) return { errorCode: "22023" };
+  const { supabase, user } = await requireHr();
+  if (!user) return { errorCode: "42501" };
+  const { data: current, error: lookupError } = await supabase.from("b2_register")
+    .select("email, full_name, employment_status").eq("id", b2RegisterId).eq("is_active", true).maybeSingle().returns<{ email: string | null; full_name: string | null; employment_status: string | null }>();
+  if (lookupError || !current) return { errorCode: lookupError?.code ?? "P0002" };
+  if (["RESIGNED", "TERMINATED"].includes((current.employment_status ?? "").trim().toUpperCase())) return { errorCode: "PROFILE_FINAL" };
+  if (!isEmployeeWorkLocation(input.workLocation)) {
+    const { data: source, error: sourceError } = await supabase.from("d3_b2_employee_sources")
+      .select("employee_id").eq("b2_register_id", b2RegisterId).maybeSingle().returns<{ employee_id: string }>();
+    if (sourceError || !source) return { errorCode: sourceError?.code ?? "P0002" };
+    const { data: employee, error: employeeError } = await supabase.from("d3_employee")
+      .select("work_location").eq("id", source.employee_id).maybeSingle().returns<{ work_location: string | null }>();
+    if (employeeError || !employee) return { errorCode: employeeError?.code ?? "P0002" };
+    if (!input.workLocation || input.workLocation !== employee.work_location) return { errorCode: "LOCATION_INVALID" };
+  }
+  if (input.fullName !== current.full_name && (!hasValidEmployeeNameFormat(input.fullName) || exceedsEmployeeFieldLimit(input.fullName, EMPLOYEE_NAME_MAX_LENGTH))) return { errorCode: "NAME_FORMAT" };
+  const email = employeeEmailForSave(input.email, current.email);
+  if (!email) return { errorCode: "EMAIL_DOMAIN" };
+  if (email.trim().toLowerCase() !== (current.email ?? "").trim().toLowerCase()) return { errorCode: "EMAIL_CORRECTION_REQUIRED" };
+  const { data, error } = await supabase.rpc("d3_update_b2_employee_profile", {
+    p_b2_register_id: b2RegisterId, p_full_name: input.fullName.trim(), p_email: email,
+    p_phone: input.phone.trim() || null, p_position_id: input.positionId,
+    p_department_id: input.departmentId, p_work_location: input.workLocation.trim(),
+  }).maybeSingle().returns<{ employee_id: string }>();
+  if (error || !data) return { errorCode: error?.code === "P0001" ? "PROFILE_FINAL" : error?.code ?? "UNKNOWN" };
+  return { employeeId: data.employee_id };
 }
 
 export async function setEmployeeDirectoryVisibility(

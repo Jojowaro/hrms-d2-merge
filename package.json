@@ -10,13 +10,20 @@
     "typecheck": "tsc --noEmit",
     "generate:d3-rules": "node scripts/generate-neon-d3-rules.mjs",
     "test:rls:d3": "bash scripts/test-d3-profile-rls.sh",
-    "test:session-idle": "bash scripts/test-d3-automatic-idle-logout.sh"
+    "test:session-idle": "bash scripts/test-d3-automatic-idle-logout.sh",
+    "generate:prisma": "prisma generate",
+    "generate:d1-prisma": "prisma generate",
+    "postinstall": "npm run generate:prisma"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1181.0",
+    "@aws-sdk/s3-request-presigner": "^3.1181.0",
     "@fontsource-variable/geist": "^5.3.0",
     "@fontsource-variable/geist-mono": "^5.3.0",
     "@fontsource-variable/inter": "^5.3.0",
     "@fontsource/poppins": "^5.3.0",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.117.2",
     "@vladmandic/human": "3.3.6",
@@ -40,6 +47,7 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "^16.4.6",
+    "prisma": "7.10.1",
     "tailwindcss": "^4",
     "typescript": "^5"
   }

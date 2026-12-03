@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import LandingPage from "@/components/landing/LandingPage";
+import { getPrisma } from "@/lib/neon/prisma";
 import { createClient } from "@/utils/supabase/server";
 import { cookies } from "next/headers";
 import { LANGUAGE_COOKIE, normalizeAppLanguage } from "@/lib/language";
@@ -20,12 +21,10 @@ export default async function RootPage({ searchParams }: { searchParams: Promise
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) redirect("/login");
 
-  const { data: account } = await supabase
-    .from("b2_register")
-    .select("full_name, app_role")
-    .eq("auth_user_id", user.id)
-    .eq("is_active", true)
-    .maybeSingle();
+  const account = await getPrisma().b2_register.findFirst({
+    where: { auth_user_id: user.id, is_active: true },
+    select: { full_name: true, app_role: true },
+  });
 
   const role = (account?.app_role as string | null) ?? null;
   const userName = account?.full_name?.trim() || user.email?.split("@")[0] || "Pengguna";

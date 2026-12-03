@@ -50,7 +50,11 @@ export function isStaffOnlyApi(pathname: string) {
   return matchesPrefix(pathname, STAFF_ONLY_API_PREFIXES) && !matchesPrefix(pathname, PUBLIC_API_PREFIXES);
 }
 
+export function isD1Table(table: string) {
+  return table.startsWith("d1_");
+}
+
 /** Tabel database milik D1/D2: lewat API Neon hanya boleh diakses HR/Manager (atau kode server dengan kunci server). */
 export function isStaffOnlyTable(table: string) {
-  return /^(d1|d2)_/.test(table);
+  return isD1Table(table) || table.startsWith("d2_");
 }

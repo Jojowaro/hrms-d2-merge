@@ -2,6 +2,7 @@
 
 import { useEffect, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
+import { clearHeaderAccountCache } from "@/components/HeaderAccount";
 import Sidebar from "@/components/Sidebar";
 import SessionIdleGuard from "@/components/SessionIdleGuard";
 import { SidebarProvider, useSidebar } from "@/components/SidebarContext";
@@ -38,7 +39,6 @@ const APP_ROUTE_PREFIXES = [
   "/attendance-productivity",
   "/employee-report-ticket",
   "/feedback-reward",
-  "/home",
 ];
 
 // Layout bergaya Andima CRM week9 (components/dashboard/DashboardShell.tsx):
@@ -105,6 +105,12 @@ function ShellLayout({ children }: { children: ReactNode }) {
 export default function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const isAppRoute = APP_ROUTE_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+  const isAuthRoute = pathname === "/login" || pathname === "/register" || pathname.startsWith("/auth/");
+
+  // Every logout ends on /login, so the header's cached account is dropped there.
+  useEffect(() => {
+    if (isAuthRoute) clearHeaderAccountCache();
+  }, [isAuthRoute]);
 
   // Login, register, portal lowongan D2 (/jobs, /registration-form), dan halaman publik lain tanpa sidebar.
   if (!isAppRoute) return <>{children}</>;

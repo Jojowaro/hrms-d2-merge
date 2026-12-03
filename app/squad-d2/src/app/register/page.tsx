@@ -39,6 +39,12 @@ const SOCIAL_MEDIA_OPTIONS = [
   'Other',
 ];
 
+const GENDER_OPTIONS = ['Male', 'Female'] as const;
+const MAX_SOCIAL_MEDIA = 6;
+const MAX_SKILL_WORDS = 20;
+const MAX_SKILL_WORD_LENGTH = 25;
+const MAX_SKILL_TOTAL_CHARS = 200;
+
 function RegistrationFormContent() {
   const router = useRouter();
   const { t } = useLanguage();
@@ -49,6 +55,9 @@ function RegistrationFormContent() {
   const [selectedJob, setSelectedJob] = useState<JobPost | null>(null);
 
   const [fullName, setFullName] = useState('');
+  const [gender, setGender] = useState('');
+  const [isGenderDropdownOpen, setIsGenderDropdownOpen] = useState(false);
+  const genderDropdownRef = useRef<HTMLDivElement>(null);
   const [nik, setNik] = useState('');
   const [email, setEmail] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
@@ -75,6 +84,7 @@ function RegistrationFormContent() {
   const certFileInputRef = useRef<HTMLInputElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const fullNameId = useId();
+  const genderId = useId();
   const nikId = useId();
   const emailId = useId();
   const phoneId = useId();
@@ -116,16 +126,21 @@ function RegistrationFormContent() {
     }
   };
 
-  // Helper to count words (split by whitespace)
-  const countWords = (text: string): number => {
+  // Helpers to count words & validate strict character limits on Skill Description
+  const getSkillWords = (text: string): string[] => {
     const trimmed = text.trim();
-    if (!trimmed) return 0;
-    return trimmed.split(/\s+/).filter(Boolean).length;
+    if (!trimmed) return [];
+    return trimmed.split(/\s+/).filter(Boolean);
   };
 
-  const wordCount = countWords(skills);
+  const countWords = (text: string): number => getSkillWords(text).length;
 
-  // Handle outside click to close social media dropdown
+  const skillWords = getSkillWords(skills);
+  const wordCount = skillWords.length;
+  const charCount = skills.trim().length;
+  const hasOverlongWord = skillWords.some((word) => word.length > MAX_SKILL_WORD_LENGTH);
+
+  // Handle outside click to close dropdowns
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (
@@ -135,14 +150,21 @@ function RegistrationFormContent() {
       ) {
         setOpenDropdownId(null);
       }
+      if (
+        isGenderDropdownOpen &&
+        genderDropdownRef.current &&
+        !genderDropdownRef.current.contains(event.target as Node)
+      ) {
+        setIsGenderDropdownOpen(false);
+      }
     }
-    if (openDropdownId) {
+    if (openDropdownId || isGenderDropdownOpen) {
       document.addEventListener('mousedown', handleClickOutside);
     }
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
     };
-  }, [openDropdownId]);
+  }, [openDropdownId, isGenderDropdownOpen]);
 
   // Auto-scroll to top when server validation error (e.g. duplicate application) occurs
   useEffect(() => {
@@ -201,6 +223,10 @@ function RegistrationFormContent() {
       errors.fullName = 'Invalid Format, must contain letters only';
     }
 
+    if (!gender || !GENDER_OPTIONS.includes(gender as (typeof GENDER_OPTIONS)[number])) {
+      errors.gender = 'Gender must be selected!';
+    }
+
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!email.trim()) {
       errors.email = 'Email must be filled!';
@@ -222,9 +248,11 @@ function RegistrationFormContent() {
       errors.phoneNumber = 'Invalid phone number format.';
     }
 
-    // Social Media Accounts are mandatory (at least 1 account filled)
+    // Social Media Accounts are mandatory (at least 1 account filled, max 6 accounts)
     const filledSocialMedias = socialMediaList.filter((s) => s.handle.trim());
-    if (filledSocialMedias.length === 0) {
+    if (socialMediaList.length > MAX_SOCIAL_MEDIA || filledSocialMedias.length > MAX_SOCIAL_MEDIA) {
+      errors.socialMedia = `Maximum ${MAX_SOCIAL_MEDIA} social media accounts allowed.`;
+    } else if (filledSocialMedias.length === 0) {
       errors.socialMedia = 'Social Media must be filled!';
     } else {
       const hasUnselected = filledSocialMedias.some(
@@ -240,11 +268,17 @@ function RegistrationFormContent() {
       errors.portfolioUrl = 'Skill Portofolio Link must be filled!';
     }
 
-    // Skills description is mandatory, maximum 20 words
-    if (!skills.trim()) {
+    // Skills description is mandatory, max 20 words, max 25 chars per word, max 200 chars total
+    const trimmedSkills = skills.trim();
+    const currentSkillWords = getSkillWords(skills);
+    if (!trimmedSkills) {
       errors.skills = 'Skill description must be filled!';
-    } else if (countWords(skills) > 20) {
-      errors.skills = `Skill description cannot exceed 20 words (current: ${countWords(skills)} words)!`;
+    } else if (trimmedSkills.length > MAX_SKILL_TOTAL_CHARS) {
+      errors.skills = `Skill description cannot exceed ${MAX_SKILL_TOTAL_CHARS} characters (current: ${trimmedSkills.length} characters)!`;
+    } else if (currentSkillWords.length > MAX_SKILL_WORDS) {
+      errors.skills = `Skill description cannot exceed ${MAX_SKILL_WORDS} words (current: ${currentSkillWords.length} words)!`;
+    } else if (currentSkillWords.some((word) => word.length > MAX_SKILL_WORD_LENGTH)) {
+      errors.skills = `Each word in skill description cannot exceed ${MAX_SKILL_WORD_LENGTH} characters!`;
     }
 
     // CV file is mandatory (PDF, max 5 MB)
@@ -283,6 +317,7 @@ function RegistrationFormContent() {
 
   const FIELD_ORDER = [
     'fullName',
+    'gender',
     'email',
     'nik',
     'phoneNumber',
@@ -303,7 +338,7 @@ function RegistrationFormContent() {
       if (element) {
         element.scrollIntoView({ behavior: 'smooth', block: 'center' });
         const focusable = element.querySelector(
-          'input:not([type="hidden"]):not([type="file"]), textarea'
+          'input:not([type="hidden"]):not([type="file"]), textarea, button'
         ) as HTMLElement | null;
         if (
           focusable &&
@@ -411,14 +446,17 @@ function RegistrationFormContent() {
   };
 
   const addSocialMedia = () => {
-    setSocialMediaList((prev) => [
-      ...prev,
-      {
-        id: `sm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        platform: 'Select Media Social',
-        handle: '',
-      },
-    ]);
+    setSocialMediaList((prev) => {
+      if (prev.length >= MAX_SOCIAL_MEDIA) return prev;
+      return [
+        ...prev,
+        {
+          id: `sm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          platform: 'Select Media Social',
+          handle: '',
+        },
+      ];
+    });
   };
 
   const removeSocialMedia = (id: string) => {
@@ -449,6 +487,8 @@ function RegistrationFormContent() {
 
   const resetForm = () => {
     setFullName('');
+    setGender('');
+    setIsGenderDropdownOpen(false);
     setNik('');
     setEmail('');
     setPhoneNumber('');
@@ -486,6 +526,7 @@ function RegistrationFormContent() {
 
     const formData = new FormData();
     formData.append('fullName', fullName);
+    formData.append('gender', gender);
     formData.append('nik', nik.trim());
     formData.append('email', email);
     formData.append('phoneNumber', phoneNumber.trim());
@@ -546,7 +587,7 @@ function RegistrationFormContent() {
   };
 
   return (
-    <div className="min-h-screen bg-[#f8fafc] flex flex-col text-slate-800 font-sans antialiased w-full">
+    <div className="min-h-screen bg-[#f8fafc] flex flex-col text-slate-800 font-sans antialiased w-full overflow-x-hidden">
       {/* Top Navbar */}
       {/* <Header /> */}
 
@@ -706,6 +747,112 @@ function RegistrationFormContent() {
               )}
             </div>
 
+            {/* FIELD 1B: GENDER (Dropdown Male / Female) */}
+            <div
+              id="field-gender"
+              ref={genderDropdownRef}
+              className={`w-full scroll-mt-28 relative ${isGenderDropdownOpen ? 'z-40' : 'z-20'}`}
+            >
+              <div className="flex items-center gap-2 mb-2">
+                <span className="w-3 h-3 rounded-full bg-[#3b82f6] shrink-0" />
+                <label htmlFor={genderId} className="text-sm md:text-[15px] font-bold tracking-wide text-slate-800 uppercase">
+                  GENDER*
+                </label>
+              </div>
+
+              <div className="relative w-full">
+                <button
+                  id={genderId}
+                  type="button"
+                  aria-haspopup="listbox"
+                  aria-expanded={isGenderDropdownOpen}
+                  onClick={() => setIsGenderDropdownOpen((prev) => !prev)}
+                  disabled={isPending}
+                  className={`w-full h-14 md:h-16 px-4 sm:px-5 bg-[#F6F7FF] border border-neutral-700 rounded-2xl flex items-center justify-between shadow-[1px_2px_0px_rgba(0,0,0,0.35)] hover:border-[#3b82f6] hover:bg-[#EEF2FF]/60 focus:outline-none focus:border-[#3b82f6] focus:shadow-[1px_3px_0px_rgba(59,130,246,0.6)] focus:ring-2 focus:ring-[#3b82f6]/20 transition-all duration-150 cursor-pointer select-none text-left ${
+                    clientErrors.gender
+                      ? 'border-rose-500 shadow-[1px_2px_0px_rgba(239,68,68,0.4)]'
+                      : isGenderDropdownOpen
+                      ? 'border-[#3b82f6] ring-2 ring-[#3b82f6]/20 shadow-[1px_3px_0px_rgba(59,130,246,0.6)]'
+                      : ''
+                  }`}
+                >
+                  <span
+                    className={
+                      !gender
+                        ? 'text-neutral-400 font-normal text-sm md:text-base'
+                        : 'text-slate-800 font-normal text-sm md:text-base'
+                    }
+                  >
+                    {gender || 'Select Gender'}
+                  </span>
+                  <ChevronDown
+                    className={`w-5 h-5 text-slate-500 transition-transform duration-200 shrink-0 ${
+                      isGenderDropdownOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {isGenderDropdownOpen && (
+                  <div
+                    role="listbox"
+                    className="absolute left-0 top-full mt-2 w-full bg-white rounded-3xl border border-slate-200/90 shadow-2xl overflow-y-auto max-h-60 z-50 animate-in fade-in zoom-in-95 duration-100 select-none"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGender('');
+                        setIsGenderDropdownOpen(false);
+                      }}
+                      className={`w-full text-left px-5 py-3.5 text-sm md:text-base border-b border-slate-100 transition-colors cursor-pointer ${
+                        !gender
+                          ? 'bg-slate-50 text-slate-400 font-normal'
+                          : 'text-slate-400 font-normal hover:bg-slate-50'
+                      }`}
+                    >
+                      Select Gender
+                    </button>
+                    {GENDER_OPTIONS.map((option) => {
+                      const isSelected = gender === option;
+                      return (
+                        <button
+                          key={option}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          onClick={() => {
+                            setGender(option);
+                            setIsGenderDropdownOpen(false);
+                            if (clientErrors.gender) {
+                              setClientErrors((prev) => {
+                                const n = { ...prev };
+                                delete n.gender;
+                                return n;
+                              });
+                            }
+                          }}
+                          className={`w-full text-left px-5 py-3.5 text-bas md:text-lg border-b border-slate-100 last:border-b-0 transition-colors cursor-pointer flex items-center justify-between ${
+                            isSelected
+                              ? 'bg-[#d9dfe8] text-[#0f172a]'
+                              : 'bg-white hover:bg-slate-50 text-[#334155]'
+                          }`}
+                        >
+                          <span>{option}</span>
+                          {isSelected && <Check className="w-4 h-4 text-[#1d4ed8] shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {clientErrors.gender && (
+                <p className="mt-2 text-sm text-rose-600 flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
+                  <span>{clientErrors.gender}</span>
+                </p>
+              )}
+            </div>
+
             {/* FIELD 2: EMAIL */}
             <div id="field-email" className="w-full scroll-mt-28">
               <div className="flex items-center gap-2 mb-2">
@@ -835,16 +982,18 @@ function RegistrationFormContent() {
               )}
             </div>
 
-            {/* FIELD 5: SOCIAL MEDIA ACCOUNTS (Dynamic per-platform) */}
+            {/* FIELD 5: SOCIAL MEDIA ACCOUNTS (Dynamic per-platform, max 6) */}
             <div id="field-socialMedia" className="w-full scroll-mt-28">
-              <div className="flex items-center justify-between mb-2">
+              <div className="flex flex-wrap items-center justify-between gap-1.5 mb-2">
                 <div className="flex items-center gap-2">
                   <span className="w-3 h-3 rounded-full bg-[#3b82f6] shrink-0" />
                   <label className="text-sm md:text-[15px] font-bold tracking-wide text-slate-800 uppercase">
                     SOCIAL MEDIA ACCOUNTS*
                   </label>
                 </div>
-                <span className="text-xs text-slate-500 font-medium">Availabe to add more than one account</span>
+                <span className="text-xs text-slate-500 font-medium">
+                  Max {MAX_SOCIAL_MEDIA} accounts ({socialMediaList.length}/{MAX_SOCIAL_MEDIA})
+                </span>
               </div>
 
               <div ref={socialDropdownContainerRef} className="space-y-3">
@@ -863,16 +1012,16 @@ function RegistrationFormContent() {
                           setOpenDropdownId((prev) => (prev === item.id ? null : item.id))
                         }
                         disabled={isPending}
-                        className={`w-full h-14 md:h-16 px-5 bg-[#F6F7FF] border border-neutral-700 rounded-2xl flex items-center justify-between shadow-[1px_2px_0px_rgba(0,0,0,0.35)] hover:border-[#3b82f6] hover:bg-[#EEF2FF]/60 focus:outline-none focus:border-[#3b82f6] focus:shadow-[1px_3px_0px_rgba(59,130,246,0.6)] focus:ring-2 focus:ring-[#3b82f6]/20 transition-all duration-150 cursor-pointer select-none text-left ${
+                        className={`w-full h-14 md:h-16 px-4 sm:px-5 bg-[#F6F7FF] border border-neutral-700 rounded-2xl flex items-center justify-between shadow-[1px_2px_0px_rgba(0,0,0,0.35)] hover:border-[#3b82f6] hover:bg-[#EEF2FF]/60 focus:outline-none focus:border-[#3b82f6] focus:shadow-[1px_3px_0px_rgba(59,130,246,0.6)] focus:ring-2 focus:ring-[#3b82f6]/20 transition-all duration-150 cursor-pointer select-none text-left ${
                           openDropdownId === item.id ? 'border-[#3b82f6] ring-2 ring-[#3b82f6]/20 shadow-[1px_3px_0px_rgba(59,130,246,0.6)] bg-[#0000]' : ''
                         }`}
                       >
                         <span
-                          className={
+                          className={`truncate pr-2 ${
                             item.platform === 'Select Media Social'
                               ? 'text-neutral-400 font-normal text-sm md:text-base'
                               : 'text-slate-800 font-bold text-sm md:text-base'
-                          }
+                          }`}
                         >
                           {item.platform}
                         </span>
@@ -885,7 +1034,7 @@ function RegistrationFormContent() {
 
                       {/* Dropdown Menu Popup matching reference design */}
                       {openDropdownId === item.id && (
-                        <div className="absolute left-0 top-full mt-2 w-full min-w-[200px] sm:min-w-[240px] bg-white rounded-3xl border border-slate-200/90 shadow-2xl overflow-hidden z-50 animate-in fade-in zoom-in-95 duration-100 select-none">
+                        <div className="absolute left-0 top-full mt-2 w-full min-w-[200px] sm:min-w-[240px] bg-white rounded-3xl border border-slate-200/90 shadow-2xl overflow-y-auto max-h-60 z-50 animate-in fade-in zoom-in-95 duration-100 select-none">
                           {/* Placeholder / Default Option */}
                           <button
                             type="button"
@@ -955,7 +1104,7 @@ function RegistrationFormContent() {
                         type="button"
                         onClick={() => removeSocialMedia(item.id)}
                         disabled={isPending}
-                        className="h-14 md:h-16 px-4 rounded-2xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 transition-colors flex items-center justify-center shrink-0 shadow-2xs cursor-pointer"
+                        className="h-12 sm:h-14 md:h-16 px-4 rounded-2xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 transition-colors flex items-center justify-center shrink-0 shadow-2xs cursor-pointer"
                         title="Hapus akun ini"
                       >
                         <Trash2 className="w-5 h-5" />
@@ -964,16 +1113,24 @@ function RegistrationFormContent() {
                   </div>
                 ))}
 
-                {/* Add More Social Media Button */}
+                {/* Add More Social Media Button (Limited to 6) */}
                 <div className="pt-1">
                   <button
                     type="button"
                     onClick={addSocialMedia}
-                    disabled={isPending}
-                    className="inline-flex items-center gap-2 text-sm font-bold text-blue-600 hover:text-blue-700 bg-blue-50/80 hover:bg-blue-100/80 px-4 py-2.5 rounded-xl border border-blue-200/80 transition-all shadow-2xs active:scale-[0.98]"
+                    disabled={isPending || socialMediaList.length >= MAX_SOCIAL_MEDIA}
+                    className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 text-sm font-bold px-4 py-2.5 rounded-xl border transition-all shadow-2xs ${
+                      socialMediaList.length >= MAX_SOCIAL_MEDIA
+                        ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                        : 'text-blue-600 hover:text-blue-700 bg-blue-50/80 hover:bg-blue-100/80 border-blue-200/80 active:scale-[0.98] cursor-pointer'
+                    }`}
                   >
-                    <Plus className="w-4 h-4" />
-                    <span>Add Sosial Media Account</span>
+                    <Plus className="w-4 h-4 shrink-0" />
+                    <span>
+                      {socialMediaList.length >= MAX_SOCIAL_MEDIA
+                        ? `Maximum ${MAX_SOCIAL_MEDIA} Social Media Accounts Reached`
+                        : 'Add Sosial Media Account'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -1028,28 +1185,53 @@ function RegistrationFormContent() {
               )}
             </div>
 
-            {/* FIELD 7: SKILL DESCRIPTION (Must filled, Max 20 Words!) */}
+            {/* FIELD 7: SKILL DESCRIPTION (Must filled, Max 20 Words, Max 25 Chars/Word, Max 200 Chars Total) */}
             <div id="field-skills" className="w-full scroll-mt-28">
-              <div className="flex items-center gap-2 mb-2">
-                <span className="w-3 h-3 rounded-full bg-[#3b82f6] shrink-0" />
-                <label htmlFor={skillsId} className="text-sm md:text-[15px] font-bold tracking-wide text-slate-800 uppercase">
+              <div className="flex items-start sm:items-center gap-2 mb-2">
+                <span className="w-3 h-3 rounded-full bg-[#3b82f6] shrink-0 mt-1 sm:mt-0" />
+                <label htmlFor={skillsId} className="text-sm md:text-[15px] font-bold tracking-wide text-slate-800 uppercase leading-snug">
                   SKILL DESCRIPTION (Please tell your confidence skill based on your experience in 20 Words)*
                 </label>
               </div>
 
               <div
-                className={`relative rounded-2xl border border-neutral-700 bg-[#F6F7FF] transition-all duration-150 shadow-[1px_2px_0px_rgba(0,0,0,0.35)] hover:border-[#3b82f6] hover:bg-[#EEF2FF]/60 focus-within:shadow-[1px_3px_0px_rgba(59,130,246,0.6)] focus-within:border-[#3b82f6] focus-within:ring-2 focus-within:ring-[#3b82f6]/20 w-full ${
-                  clientErrors.skills ? 'border-rose-500 shadow-[1px_2px_0px_rgba(239,68,68,0.4)]' : ''
+                className={`relative rounded-2xl border border-neutral-700 bg-[#F6F7FF] transition-all duration-150 shadow-[1px_2px_0px_rgba(0,0,0,0.35)] hover:border-[#3b82f6] hover:bg-[#EEF2FF]/60 focus-within:border-[#3b82f6] focus-within:ring-2 focus-within:ring-[#3b82f6]/20 focus-within:shadow-none w-full overflow-hidden ${
+                  clientErrors.skills || hasOverlongWord || wordCount > MAX_SKILL_WORDS || charCount > MAX_SKILL_TOTAL_CHARS
+                    ? 'border-rose-500 shadow-[1px_2px_0px_rgba(239,68,68,0.4)] focus-within:border-rose-500 focus-within:ring-rose-500/20'
+                    : ''
                 }`}
               >
-                <input
+                <textarea
                   id={skillsId}
                   name="skills"
-                  type="text"
+                  rows={2}
+                  maxLength={MAX_SKILL_TOTAL_CHARS}
                   value={skills}
+                  style={{ outline: 'none' }}
                   onChange={(e) => {
-                    setSkills(e.target.value);
-                    if (clientErrors.skills) {
+                    const nextVal = e.target.value;
+                    setSkills(nextVal);
+
+                    const nextWords = getSkillWords(nextVal);
+                    const nextTrimmedLen = nextVal.trim().length;
+                    const nextOverlong = nextWords.some((w) => w.length > MAX_SKILL_WORD_LENGTH);
+
+                    if (nextTrimmedLen > MAX_SKILL_TOTAL_CHARS) {
+                      setClientErrors((prev) => ({
+                        ...prev,
+                        skills: `Skill description cannot exceed ${MAX_SKILL_TOTAL_CHARS} characters (current: ${nextTrimmedLen} characters)!`,
+                      }));
+                    } else if (nextWords.length > MAX_SKILL_WORDS) {
+                      setClientErrors((prev) => ({
+                        ...prev,
+                        skills: `Skill description cannot exceed ${MAX_SKILL_WORDS} words (current: ${nextWords.length} words)!`,
+                      }));
+                    } else if (nextOverlong) {
+                      setClientErrors((prev) => ({
+                        ...prev,
+                        skills: `Each word in skill description cannot exceed ${MAX_SKILL_WORD_LENGTH} characters!`,
+                      }));
+                    } else if (clientErrors.skills) {
                       setClientErrors((prev) => {
                         const n = { ...prev };
                         delete n.skills;
@@ -1057,28 +1239,32 @@ function RegistrationFormContent() {
                       });
                     }
                   }}
-                  placeholder="Input Skill"
-                  className="w-full h-14 md:h-16 px-5 bg-transparent text-sm md:text-base font-normal text-slate-800 placeholder:text-neutral-400 focus:outline-none rounded-2xl"
+                  placeholder={`Input Skill (max ${MAX_SKILL_WORDS})`}
+                  className="block w-full min-h-[3.5rem] md:min-h-[4rem] py-3.5 md:py-4 px-4 sm:px-5 bg-transparent text-sm md:text-base font-normal text-slate-800 placeholder:text-neutral-400 border-0 outline-none focus:outline-none focus-visible:outline-none rounded-2xl resize-none leading-relaxed"
                   disabled={isPending}
                 />
               </div>
 
-              <div className="flex items-center justify-between mt-2 px-1">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 mt-2 px-1">
                 {clientErrors.skills ? (
                   <p className="text-sm text-rose-600 font-semibold flex items-center gap-1.5">
                     <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
                     <span>{clientErrors.skills}</span>
                   </p>
                 ) : (
-                  <span />
+                  <span className="text-xs text-slate-400 font-medium">
+                    Max {MAX_SKILL_WORD_LENGTH} chars/word
+                  </span>
                 )}
-                <span
-                  className={`text-sm font-bold ${
-                    wordCount > 20 ? 'text-rose-600' : 'text-slate-500'
-                  }`}
-                >
-                  {wordCount}/20
-                </span>
+                <div className="flex items-center gap-3 self-end sm:self-auto shrink-0">
+                  <span
+                    className={`text-xs sm:text-sm font-bold ${
+                      wordCount > MAX_SKILL_WORDS || hasOverlongWord ? 'text-rose-600' : 'text-slate-500'
+                    }`}
+                  >
+                    {wordCount}/{MAX_SKILL_WORDS} words
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -1419,10 +1605,9 @@ function RegistrationFormContent() {
             {/* Tombol aksi */}
             <div className="mt-6 w-full">
               <Link
-                type="button"
                 onClick={() => setRegisteredEmailPopup(null)}
                 href={"/jobs"}
-                className="w-full py-3 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-bold text-sm shadow-md shadow-blue-500/20 transition-all hover:scale-[1.01]"
+                className="flex items-center justify-center w-full py-3 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-bold text-sm shadow-md shadow-blue-500/20 transition-all hover:scale-[1.01]"
               >
                 Tutup
               </Link>

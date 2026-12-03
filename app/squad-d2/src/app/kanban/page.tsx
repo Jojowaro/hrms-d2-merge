@@ -828,7 +828,7 @@ export default function KanbanPage() {
                 <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
                   {t('kanban.title', 'KANBAN')}
                 </h1>
-                {isHRManager(currentUser?.role) ? (
+                {/* {isHRManager(currentUser?.role) ? (
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-purple-100 text-purple-700 border border-purple-200 shadow-2xs">
                     <ShieldCheck className="w-3.5 h-3.5" /> {t('kanban.badges.hrManagerSupervision', 'Supervisi HR Manager')}
                   </span>
@@ -836,12 +836,12 @@ export default function KanbanPage() {
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-blue-100 text-blue-700 border border-blue-200 shadow-2xs">
                     <Sparkles className="w-3.5 h-3.5" /> {t('kanban.badges.hrRecruiterOperations', 'Operasional HR Recruiter')}
                   </span>
-                )}
+                )} */}
               </div>
               <p className="text-xs text-slate-500 mt-1">
                 {isHRManager(currentUser?.role)
                   ? t('kanban.subtitles.manager', 'Supervisi alur seleksi & monitoring riwayat audit trail rekrutmen PT Andima')
-                  : t('kanban.subtitles.recruiter', 'Pelacakan pipeline & pengelolaan tahapan kandidat pelamar (FR-D2-002)')}
+                  : t('kanban.subtitles.manager', 'Supervisi alur seleksi & monitoring riwayat audit trail rekrutmen PT Andima')}
               </p>
             </div>
           </div>

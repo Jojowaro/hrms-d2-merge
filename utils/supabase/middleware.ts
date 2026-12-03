@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { type NextRequest, NextResponse } from "next/server";
 import { NEON_API_BASE, NEON_AUTH_COOKIE, NEON_PUBLIC_KEY } from "@/lib/neon/config";
+import { getPrisma } from "@/lib/neon/prisma";
 import { neonServerFetch } from "@/lib/neon/server-fetch";
 import { isHrOrManager, isStaffOnlyApi, isStaffOnlyPage } from "@/lib/access-rules";
 
@@ -32,7 +33,6 @@ const protectedPathPrefixes = [
   "/attendance-productivity",
   "/employee-report-ticket",
   "/feedback-reward",
-  "/home",
 ];
 
 function isProtectedPath(pathname: string) {
@@ -99,42 +99,50 @@ export async function updateSession(request: NextRequest, extraRequestHeaders: R
     return response;
   };
 
-  if (isProtectedPath(pathname) && !user) {
+  const protectedPath = isProtectedPath(pathname);
+  const staffOnlyApi = isStaffOnlyApi(pathname);
+  const staffOnlyPage = isStaffOnlyPage(pathname);
+
+  if (protectedPath && !user) {
     return redirectToLogin();
   }
 
-  if (isProtectedPath(pathname) && user) {
-    const { data, error } = await supabase.rpc("d3_get_idle_session_status");
-    const idleSession = Array.isArray(data) ? data[0] as { status?: string } | undefined : undefined;
-
-    // Do not evict a valid user during a transient API failure. A concrete
-    // non-ACTIVE status is enforced server-side on every protected route.
-    if (!error && idleSession?.status && idleSession.status !== "ACTIVE") {
-      await supabase.auth.signOut({ scope: "local" });
-      const reason = idleSession.status === "LOCATION_UNMAPPED"
-        ? "location"
-        : idleSession.status === "PROFILE_UNAVAILABLE"
-          ? "profile"
-          : "idle";
-      return redirectToLogin(reason);
-    }
+  if ((staffOnlyApi || staffOnlyPage) && !user) {
+    if (staffOnlyApi) return NextResponse.json({ success: false, message: "Login diperlukan." }, { status: 401 });
+    return redirectToLogin();
   }
 
-  // Aturan role (lib/access-rules.ts): D1, D2, dan Presensi & Produktivitas D3 hanya untuk HR & Manager.
-  const staffOnlyApi = isStaffOnlyApi(pathname);
-  const staffOnlyPage = isStaffOnlyPage(pathname);
-  if (staffOnlyApi || staffOnlyPage) {
-    if (!user) {
-      if (staffOnlyApi) return NextResponse.json({ success: false, message: "Login diperlukan." }, { status: 401 });
-      return redirectToLogin();
+  // Jalankan cek idle session dan cek role HR/Manager secara paralel (Prisma langsung tanpa PostgREST/loadSchema)
+  // untuk memangkas round-trip serial sebelum halaman mulai dirender (LCP).
+  if (user && (protectedPath || staffOnlyApi || staffOnlyPage)) {
+    const [idleResult, account] = await Promise.all([
+      protectedPath ? supabase.rpc("d3_get_idle_session_status") : Promise.resolve(null),
+      staffOnlyApi || staffOnlyPage
+        ? getPrisma().b2_register.findFirst({
+            where: { auth_user_id: user.id, is_active: true },
+            select: { app_role: true },
+          }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    if (idleResult) {
+      const idleSession = Array.isArray(idleResult.data) ? idleResult.data[0] as { status?: string } | undefined : undefined;
+
+      // Do not evict a valid user during a transient API failure. A concrete
+      // non-ACTIVE status is enforced server-side on every protected route.
+      if (!idleResult.error && idleSession?.status && idleSession.status !== "ACTIVE") {
+        await supabase.auth.signOut({ scope: "local" });
+        const reason = idleSession.status === "LOCATION_UNMAPPED"
+          ? "location"
+          : idleSession.status === "PROFILE_UNAVAILABLE"
+            ? "profile"
+            : "idle";
+        return redirectToLogin(reason);
+      }
     }
-    const { data: account } = await supabase
-      .from("b2_register")
-      .select("app_role")
-      .eq("auth_user_id", user.id)
-      .eq("is_active", true)
-      .maybeSingle();
-    if (!isHrOrManager(account?.app_role as string | undefined)) {
+
+    // Aturan role (lib/access-rules.ts): D1, D2, dan Presensi & Produktivitas D3 hanya untuk HR & Manager.
+    if ((staffOnlyApi || staffOnlyPage) && !isHrOrManager(account?.app_role as string | undefined)) {
       if (staffOnlyApi) return NextResponse.json({ success: false, message: "Fitur ini hanya untuk HR atau Manager." }, { status: 403 });
       const landingUrl = request.nextUrl.clone();
       landingUrl.pathname = "/";
