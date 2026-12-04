@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/d1-server';
 import { getSupabaseApiClient } from '@/utils/supabase/api';
+import { getPrisma } from '@/lib/neon/prisma';
+import { scaleMaxOf } from '@/modules/d4/kpi/scale';
 import { KPI_DEFAULT_TARGET, getKpiCategory, weightedScore } from '@/utils/kpiScore';
 import type { CertComplianceItem, GapAnalysisResponse, GapItem, KpiIndicatorItem } from '@/types/gap';
 import { certMatches, getCertStatus } from '@/utils/certStatus';
@@ -80,8 +82,8 @@ export async function GET(request: Request) {
     // Data karyawan milik D3 hanya bisa dibaca user Supabase yang login.
     const searchParams = new URL(request.url).searchParams;
     const scope = searchParams.get('scope') === 'all' ? 'all' : 'trainee';
-    // Data dummy ikut ditampilkan kecuali diminta disembunyikan (?dummy=0), mis. saat presentasi.
-    const includeDummy = searchParams.get('dummy') !== '0';
+    // Default tanpa data dummy: hanya tampil jika diminta eksplisit (?dummy=1).
+    const includeDummy = searchParams.get('dummy') === '1';
     const cookieStore = await cookies();
     const userClient = createClient(cookieStore);
     const { data: { user } } = await userClient.auth.getUser();
@@ -195,14 +197,69 @@ export async function GET(request: Request) {
       kpisByPosition.set(kpi.position_id, list);
     }
 
-    // Skor KPI asli dari d1_kpi_scores; data uji dari tabel terpisah d1_kpi_scores_dummy.
-    // Skor nyata nanti diisi dari penilaian D4.
+    // Skor KPI asli: gabungan dari d1_kpi_scores dan penilaian KPI D4 (d4_kpi_assessments, status completed, skala 1-100).
+    // Data uji dari tabel terpisah d1_kpi_scores_dummy hanya dimuat bila includeDummy=true.
     const SCORE_COLUMNS = 'employee_ref, employee_name, employment_status, position_id, kpi_id, score, period, note';
     const isMissingTable = (code?: string) => code === 'PGRST205' || code === '42P01';
-    const [realScoreRes, dummyScoreRes] = await Promise.all([
+    const prisma = getPrisma();
+    const [realScoreRes, dummyScoreRes, d4AssessmentRows, d3PositionMappings] = await Promise.all([
       d1.from('d1_kpi_scores').select(SCORE_COLUMNS).order('period', { ascending: false }),
-      d1.from('d1_kpi_scores_dummy').select(SCORE_COLUMNS).order('period', { ascending: false }),
+      includeDummy
+        ? d1.from('d1_kpi_scores_dummy').select(SCORE_COLUMNS).order('period', { ascending: false })
+        : Promise.resolve({ data: [], error: null }),
+      employeeIds.length > 0
+        ? prisma.d4_kpi_assessments.findMany({
+            where: { employee_id: { in: employeeIds }, status: 'completed' },
+            orderBy: [{ period: 'desc' }, { created_at: 'desc' }],
+            select: {
+              id: true,
+              employee_id: true,
+              period: true,
+              lines: true,
+              overall_score: true,
+              general_notes: true,
+              definition_version: true,
+            },
+          }).catch(() => [])
+        : Promise.resolve([]),
+      prisma.d3_d1_position_mappings.findMany({
+        where: { is_active: true },
+        select: {
+          d1_position_id: true,
+          source_position_name: true,
+          d3_positions: { select: { title: true } },
+        },
+      }).catch(() => []),
     ]);
+
+    type D4Line = {
+      indicator_order?: number;
+      kpi_name?: string;
+      weight_percent?: number;
+      target?: string | number | null;
+      raw_score?: number | null;
+    };
+    type D4Assessment = (typeof d4AssessmentRows)[number];
+
+    // Ambil penilaian KPI D4 skala 1-100 terbaru per karyawan (employee_id = d3_view_employee_360.id).
+    const d4AssessmentsByEmployee = new Map<string, D4Assessment>();
+    for (const row of d4AssessmentRows) {
+      if (scaleMaxOf(row.definition_version) !== 100) continue;
+      if (!d4AssessmentsByEmployee.has(row.employee_id)) {
+        d4AssessmentsByEmployee.set(row.employee_id, row);
+      }
+    }
+
+    const positionsById = new Map((positionRes.data || []).map((position) => [position.id, position]));
+    // Mapping posisi D3 -> D1 (memakai tabel d3_d1_position_mappings sebagai tambahan pencocokan nama).
+    for (const mapping of d3PositionMappings) {
+      const d1Pos = positionsById.get(mapping.d1_position_id);
+      if (!d1Pos || d1Pos.status_posisi === 'Deleted') continue;
+      const d3TitleKey = normalize(mapping.d3_positions?.title);
+      if (d3TitleKey && !positionsByName.has(d3TitleKey)) positionsByName.set(d3TitleKey, d1Pos);
+      const sourceNameKey = normalize(mapping.source_position_name);
+      if (sourceNameKey && !positionsByName.has(sourceNameKey)) positionsByName.set(sourceNameKey, d1Pos);
+    }
 
     let scoreNote: string | null = null;
     if (realScoreRes.error) {
@@ -228,10 +285,9 @@ export async function GET(request: Request) {
       latestScores.set(key, byKpi);
     }
 
-    const positionsById = new Map((positionRes.data || []).map((position) => [position.id, position]));
-
     type BuildInput = {
       key: string;
+      employeeUuid?: string;
       employeeId: string;
       name: string;
       status: string;
@@ -246,37 +302,121 @@ export async function GET(request: Request) {
     const buildItem = (input: BuildInput): GapItem => {
       const { position } = input;
       const kpis = position ? kpisByPosition.get(position.id) || [] : [];
-      const totalWeight = kpis.reduce((sum, kpi) => sum + Number(kpi.kpi_weight || 0), 0);
       const scores = latestScores.get(scoreKey(input.isDummy, input.employeeId));
+      const d4Assessment = !input.isDummy && input.employeeUuid ? d4AssessmentsByEmployee.get(input.employeeUuid) : undefined;
+      const d4Lines: D4Line[] = Array.isArray(d4Assessment?.lines) ? (d4Assessment.lines as D4Line[]) : [];
 
-      const indicators: KpiIndicatorItem[] = kpis.map((kpi) => {
-        const target = toTarget(kpi.kpi_target);
-        const weight = Number(kpi.kpi_weight || 0);
-        const score = scores?.get(kpi.id)?.score ?? null;
-        return {
-          id: kpi.id,
-          kpi_name: kpi.kpi_name,
-          target,
-          weight,
-          score,
-          gap: score === null ? null : Math.round((score - target) * 10) / 10,
-          weighted_score: score === null ? null : weightedScore(score, weight),
-          status: getKpiCategory(score),
-        };
-      });
+      let indicators: KpiIndicatorItem[] = [];
+      let totalWeight = kpis.reduce((sum, kpi) => sum + Number(kpi.kpi_weight || 0), 0);
+      let kpiScore: number | null = null;
+      let note: string | null = null;
+      let scorePeriod: string | null = null;
+
+      // 1. Jika ada skor asli di d1_kpi_scores (atau dummy saat mode dummy), pakai indikator D1 + skor tersebut.
+      if (scores && scores.size > 0) {
+        indicators = kpis.map((kpi) => {
+          const target = toTarget(kpi.kpi_target);
+          const weight = Number(kpi.kpi_weight || 0);
+          const score = scores.get(kpi.id)?.score ?? null;
+          return {
+            id: kpi.id,
+            kpi_name: kpi.kpi_name,
+            target,
+            weight,
+            score,
+            gap: score === null ? null : Math.round((score - target) * 10) / 10,
+            weighted_score: score === null ? null : weightedScore(score, weight),
+            status: getKpiCategory(score),
+          };
+        });
+        const allScored = indicators.length > 0 && indicators.every((ind) => ind.score !== null);
+        kpiScore = allScored && totalWeight > 0
+          ? Math.round((indicators.reduce((acc, ind) => acc + (ind.score as number) * ind.weight, 0) / totalWeight) * 10) / 10
+          : null;
+        const anyScore = [...scores.values()][0];
+        note = anyScore?.note ?? null;
+        scorePeriod = anyScore?.period ?? null;
+      } else if (d4Assessment && d4Lines.length > 0) {
+        // 2. Sumber utama data nyata: penilaian KPI terbaru dari D4 (d4_kpi_assessments).
+        const d4ByName = new Map<string, D4Line>();
+        for (const line of d4Lines) {
+          const nameKey = normalize(line.kpi_name);
+          if (nameKey && !d4ByName.has(nameKey)) d4ByName.set(nameKey, line);
+        }
+
+        const matchedAllD1 = kpis.length > 0 && kpis.every((kpi) => d4ByName.has(normalize(kpi.kpi_name)));
+        if (matchedAllD1) {
+          indicators = kpis.map((kpi) => {
+            const target = toTarget(kpi.kpi_target);
+            const weight = Number(kpi.kpi_weight || 0);
+            const rawScore = d4ByName.get(normalize(kpi.kpi_name))?.raw_score;
+            const score = typeof rawScore === 'number' && Number.isFinite(rawScore) ? rawScore : null;
+            return {
+              id: kpi.id,
+              kpi_name: kpi.kpi_name,
+              target,
+              weight,
+              score,
+              gap: score === null ? null : Math.round((score - target) * 10) / 10,
+              weighted_score: score === null ? null : weightedScore(score, weight),
+              status: getKpiCategory(score),
+            };
+          });
+        } else {
+          // Gunakan indikator langsung dari scorecard D4 agar seluruh hasil penilaian D4 tetap terbaca akurat.
+          indicators = d4Lines.map((line, index) => {
+            const target = toTarget(line.target ?? KPI_DEFAULT_TARGET);
+            const weight = Number(line.weight_percent || 0);
+            const rawScore = line.raw_score;
+            const score = typeof rawScore === 'number' && Number.isFinite(rawScore) ? rawScore : null;
+            return {
+              id: `d4-${d4Assessment.id}-${line.indicator_order ?? index + 1}`,
+              kpi_name: line.kpi_name || `KPI ${index + 1}`,
+              target,
+              weight,
+              score,
+              gap: score === null ? null : Math.round((score - target) * 10) / 10,
+              weighted_score: score === null ? null : weightedScore(score, weight),
+              status: getKpiCategory(score),
+            };
+          });
+          totalWeight = indicators.reduce((sum, ind) => sum + ind.weight, 0);
+        }
+
+        const overallNum = d4Assessment.overall_score !== null ? Number(d4Assessment.overall_score) : null;
+        if (overallNum !== null && Number.isFinite(overallNum)) {
+          kpiScore = Math.round(overallNum * 10) / 10;
+        } else {
+          const allScored = indicators.length > 0 && indicators.every((ind) => ind.score !== null);
+          kpiScore = allScored && totalWeight > 0
+            ? Math.round((indicators.reduce((acc, ind) => acc + (ind.score as number) * ind.weight, 0) / totalWeight) * 10) / 10
+            : null;
+        }
+        note = d4Assessment.general_notes?.trim() || null;
+        scorePeriod = `${d4Assessment.period}-01`;
+      } else {
+        // 3. Belum ada skor di D1 maupun D4: tampilkan target indikator D1 dengan status "Belum Dinilai".
+        indicators = kpis.map((kpi) => {
+          const target = toTarget(kpi.kpi_target);
+          const weight = Number(kpi.kpi_weight || 0);
+          return {
+            id: kpi.id,
+            kpi_name: kpi.kpi_name,
+            target,
+            weight,
+            score: null,
+            gap: null,
+            weighted_score: null,
+            status: getKpiCategory(null),
+          };
+        });
+      }
 
       const kpiTarget = indicators.length === 0
         ? KPI_DEFAULT_TARGET
         : totalWeight > 0
           ? Math.round((indicators.reduce((acc, ind) => acc + ind.target * ind.weight, 0) / totalWeight) * 10) / 10
           : Math.round((indicators.reduce((acc, ind) => acc + ind.target, 0) / indicators.length) * 10) / 10;
-
-      // Skor posisi = rata-rata tertimbang skor indikator; hanya dihitung bila semua indikator sudah dinilai.
-      const allScored = indicators.length > 0 && indicators.every((ind) => ind.score !== null);
-      const kpiScore = allScored && totalWeight > 0
-        ? Math.round((indicators.reduce((acc, ind) => acc + (ind.score as number) * ind.weight, 0) / totalWeight) * 10) / 10
-        : null;
-      const anyScore = scores ? [...scores.values()][0] : undefined;
 
       const certifications: CertComplianceItem[] = (position ? requirementsByPosition.get(position.id) || [] : []).map((req) => {
         const owned = input.ownedCerts
@@ -313,14 +453,15 @@ export async function GET(request: Request) {
         status: getKpiCategory(kpiScore),
         indicators,
         is_dummy: input.isDummy,
-        note: anyScore?.note ?? null,
-        score_period: anyScore?.period ?? null,
+        note,
+        score_period: scorePeriod,
       };
     };
 
     const realItems: GapItem[] = (employeeRes.data || []).map((employee) =>
       buildItem({
         key: `gap-${employee.id}`,
+        employeeUuid: employee.id,
         employeeId: employee.employee_id,
         name: employee.full_name,
         status: employee.employment_status || '',
@@ -362,7 +503,7 @@ export async function GET(request: Request) {
     const items = [...realItems, ...dummyItems];
     // Snapshot bulanan ke d1_gap_analysis_history (retensi 24 bulan). Gagal simpan tidak menggagalkan halaman.
     const historyNote = await saveGapSnapshot(d1, items);
-    const scoreSourceAvailable = (realScoreRes.data || []).length > 0;
+    const scoreSourceAvailable = (realScoreRes.data || []).length > 0 || d4AssessmentsByEmployee.size > 0;
 
     const response: GapAnalysisResponse = {
       items,
@@ -385,7 +526,7 @@ export async function GET(request: Request) {
           ...(dummyEmployees.size > 0
             ? [`${dummyEmployees.size} karyawan DUMMY dari tabel d1_kpi_scores_dummy ${includeDummy ? 'ikut ditampilkan' : 'disembunyikan'}. Mas Bram: presentasi wajib memakai nama karyawan asli, jadi sembunyikan data dummy saat presentasi.`]
             : []),
-          'Skor KPI nyata nanti berasal dari penilaian D4. Karyawan tanpa skor tampil "Belum Dinilai".',
+          'Skor KPI nyata diambil otomatis dari penilaian D4 (d4_kpi_assessments) dan tabel d1_kpi_scores. Karyawan tanpa penilaian tampil "Belum Dinilai".',
           ...(historyNote ? [historyNote] : []),
         ],
       },

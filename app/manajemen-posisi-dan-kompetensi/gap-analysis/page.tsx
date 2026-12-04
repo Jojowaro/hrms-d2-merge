@@ -83,8 +83,8 @@ function GapAnalysisContent() {
   const [meta, setMeta] = useState<GapAnalysisResponse["meta"] | null>(null);
   const [loading, setLoading] = useState(true);
   const [scope, setScope] = useState<"trainee" | "all">("trainee");
-  // Data dummy (karyawan fiktif) bisa disembunyikan, mis. saat presentasi ke Mas Bram.
-  const [includeDummy, setIncludeDummy] = useState(true);
+  // Default memakai data asli dari D3 + penilaian KPI D4; data dummy hanya tampil jika dicentang manual.
+  const [includeDummy, setIncludeDummy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [search, setSearch] = useState("");
@@ -112,7 +112,7 @@ function GapAnalysisContent() {
     try {
       const params = new URLSearchParams();
       if (targetScope === "all") params.set("scope", "all");
-      if (!withDummy) params.set("dummy", "0");
+      if (withDummy) params.set("dummy", "1");
       const query = params.toString();
       const res = await fetch(`/api/d1/gap-analysis${query ? `?${query}` : ""}`, { signal: controller.signal });
       const json = await res.json();
