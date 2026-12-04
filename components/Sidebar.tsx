@@ -198,7 +198,7 @@ export default function Sidebar() {
             // HP: tutup drawer setelah salah satu menu diklik.
             if ((event.target as HTMLElement).closest("a")) closeMobileSidebar();
           }}
-          className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-4 pb-4"
+          className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-4 pb-4 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
         >
           {/* Presensi wajah (D3) — menu utama tersendiri */}
           <Link
