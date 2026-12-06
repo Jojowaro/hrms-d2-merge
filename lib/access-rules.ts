@@ -30,8 +30,11 @@ export const STAFF_ONLY_PAGE_PREFIXES = [
   // D2 (URL pendek lewat rewrite + URL asli)
   "/kanban",
   "/fit-proper",
+  "/job-openings",
+  "/recruitment/job-openings",
   "/squad-d2/src/app/kanban",
   "/squad-d2/src/app/fit-proper",
+  "/squad-d2/src/app/job-openings",
   // D3
   "/attendance-productivity",
 ] as const;

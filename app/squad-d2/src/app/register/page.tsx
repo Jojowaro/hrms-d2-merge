@@ -19,7 +19,6 @@ import {
 } from 'lucide-react';
 import { RegistrationWayUi, JobPost } from '../../types/candidate';
 import Header from '@/components/d2/Header';
-import { DEFAULT_ACTIVE_JOB_POSTS } from '../../constants/jobs';
 import Link from 'next/link';
 import { useLanguage } from '@/lib/d2-i18n/LanguageContext';
 
@@ -53,6 +52,7 @@ function RegistrationFormContent() {
 
   const [jobId, setJobId] = useState<string | null>(rawJobId);
   const [selectedJob, setSelectedJob] = useState<JobPost | null>(null);
+  const [isJobUnavailable, setIsJobUnavailable] = useState(false);
 
   const [fullName, setFullName] = useState('');
   const [gender, setGender] = useState('');
@@ -178,37 +178,40 @@ function RegistrationFormContent() {
     }
   }, [serverError]);
 
-  // Find job information via /api/squad-d2/jobs endpoint if jobId is present
+  // Find job information via /api/squad-d2/jobs endpoint if jobId is present (must be Active in D1 & Open in d2_job_openings)
   useEffect(() => {
+    let active = true;
     if (rawJobId) {
       setJobId(rawJobId);
-      const fallbackMatch = DEFAULT_ACTIVE_JOB_POSTS.find((j) => j.id === rawJobId);
-      if (fallbackMatch) {
-        setSelectedJob(fallbackMatch);
-      }
+      setIsJobUnavailable(false);
 
       fetch(`/api/squad-d2/jobs?id=${encodeURIComponent(rawJobId)}`)
-        .then((res) => res.json())
-        .then((json) => {
-          if (json.success && json.data) {
+        .then(async (res) => {
+          const json = await res.json().catch(() => null);
+          if (!active) return;
+          if (res.ok && json?.success && json.data) {
             setSelectedJob(json.data);
-          } else if (!fallbackMatch) {
-            setSelectedJob({
-              id: rawJobId,
-              title: 'Specialized Position',
-              department: 'PT Andima Transportindo',
-              status: 'active',
-              location: 'HQ - Menara MTH',
-            });
+            setIsJobUnavailable(false);
+          } else {
+            setSelectedJob(null);
+            setIsJobUnavailable(true);
           }
         })
         .catch((err) => {
           console.warn('Failed to fetch job metadata from API:', err);
+          if (active) {
+            setSelectedJob(null);
+            setIsJobUnavailable(true);
+          }
         });
     } else {
       setSelectedJob(null);
       setJobId(null);
+      setIsJobUnavailable(false);
     }
+    return () => {
+      active = false;
+    };
   }, [rawJobId]);
 
   // Validate form fields locally before submission
@@ -614,6 +617,28 @@ function RegistrationFormContent() {
             Multi-track candidate application portal for PT Andima Transportindo.
           </p>
         </div>
+
+        {/* Closed / Unavailable Job Notice */}
+        {isJobUnavailable && (
+          <div className="mb-5 sm:mb-6 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-2xs w-full">
+            <div className="flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+              <div className="text-xs sm:text-sm">
+                <p className="font-bold text-rose-950">Lowongan Sedang Ditutup atau Tidak Tersedia</p>
+                <p className="text-rose-800 mt-0.5">
+                  Posisi yang dipilih sedang tidak dibuka untuk pendaftaran. Silakan pilih lowongan lain yang tersedia di halaman Job List.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => router.push('/jobs')}
+              className="text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 px-4 py-2 rounded-xl transition-colors shrink-0 cursor-pointer"
+            >
+              Lihat Job List
+            </button>
+          </div>
+        )}
 
         {/* Selected Job Post Banner */}
         {selectedJob && (
@@ -1550,9 +1575,9 @@ function RegistrationFormContent() {
             <div className="flex justify-end pt-2">
               <button
                 type="submit"
-                disabled={isPending}
+                disabled={isPending || isJobUnavailable}
                 className={`w-full sm:w-auto bg-[#1d4ed8] hover:bg-blue-700 active:bg-blue-800 text-white font-bold rounded-xl px-12 py-3 shadow-md shadow-blue-500/20 transition-all duration-150 flex items-center justify-center gap-2 text-sm sm:text-base select-none cursor-pointer ${
-                  isPending ? 'opacity-70 cursor-not-allowed' : 'hover:scale-[1.01]'
+                  isPending || isJobUnavailable ? 'opacity-70 cursor-not-allowed' : 'hover:scale-[1.01]'
                 }`}
               >
                 {isPending ? (

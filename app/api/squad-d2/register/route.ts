@@ -303,8 +303,22 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       );
     }
 
-    // 4. Resolve Active Job ID from d1_job_positions
+    // 4. Resolve Active & Open Job ID from d1_job_positions + d2_job_openings
     const validJobId = await getActiveJobPostId(rawJobId || undefined);
+    if (!validJobId) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: rawJobId
+            ? 'Lowongan yang dipilih sedang ditutup atau tidak tersedia untuk pendaftaran.'
+            : 'Saat ini belum ada lowongan kerja yang dibuka untuk pendaftaran.',
+          errors: {
+            jobId: ['Selected job opening is closed or unavailable.'],
+          },
+        },
+        { status: 400 }
+      );
+    }
 
     // 5. Upload Resume to Supabase Storage (TR-D2-001 TR-05, TR-06)
     const fileUuid = crypto.randomUUID();
