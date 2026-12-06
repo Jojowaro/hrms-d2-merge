@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { X, AlertTriangle, ShieldAlert } from 'lucide-react';
+import { X, AlertTriangle, ShieldAlert, AlertCircle } from 'lucide-react';
 import { CandidateWithJob } from '@/app/squad-d2/src/types/candidate';
 import { useLanguage } from '@/lib/d2-i18n/LanguageContext';
 
@@ -18,24 +18,42 @@ export const RejectionReasonModal: React.FC<RejectionReasonModalProps> = ({
   onClose,
   onConfirm,
 }) => {
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
   const [reason, setReason] = useState('');
   const [isNotEligible, setIsNotEligible] = useState(false);
+  const [error, setError] = useState('');
 
   if (!isOpen || !candidate) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    onConfirm(reason, isNotEligible);
+  const handleClose = () => {
     setReason('');
     setIsNotEligible(false);
+    setError('');
+    onClose();
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedReason = reason.trim();
+    if (!trimmedReason) {
+      setError(
+        language === 'id'
+          ? 'Alasan penolakan wajib diisi.'
+          : 'Rejection reason is required.'
+      );
+      return;
+    }
+    onConfirm(trimmedReason, isNotEligible);
+    setReason('');
+    setIsNotEligible(false);
+    setError('');
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 select-none">
       <div
         className="fixed inset-0 bg-black/50 backdrop-blur-xs transition-opacity"
-        onClick={onClose}
+        onClick={handleClose}
       />
 
       <div className="relative bg-white rounded-2xl max-w-[calc(100vw-32px)] sm:max-w-md w-full max-h-[92vh] overflow-y-auto p-4 sm:p-6 shadow-2xl border border-slate-200 z-10 animate-in fade-in zoom-in-95 duration-150">
@@ -61,7 +79,7 @@ export const RejectionReasonModal: React.FC<RejectionReasonModalProps> = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 shrink-0"
           >
             <X className="w-5 h-5" />
@@ -71,15 +89,31 @@ export const RejectionReasonModal: React.FC<RejectionReasonModalProps> = ({
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              {t('kanban.modal.rejectReasonLabel', 'Rejection Reason (Audit Trail Record)')}
+              {t('kanban.modal.rejectReasonLabel', 'Rejection Reason (Audit Trail Record)')} <span className="text-red-500">*</span>
             </label>
             <textarea
               rows={3}
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
+              aria-invalid={Boolean(error)}
+              onChange={(e) => {
+                setReason(e.target.value);
+                if (error && e.target.value.trim()) {
+                  setError('');
+                }
+              }}
               placeholder={t('kanban.modal.rejectReasonPlaceholder', 'e.g. Qualifications do not match core requirements, failed interview phase...')}
-              className="w-full text-xs p-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500 resize-none"
+              className={`w-full text-xs p-3 rounded-xl border focus:outline-none focus:ring-2 resize-none ${
+                error
+                  ? 'border-rose-500 ring-1 ring-rose-500/30 focus:ring-rose-500/20 focus:border-rose-500'
+                  : 'border-slate-200 focus:ring-red-500/20 focus:border-red-500'
+              }`}
             />
+            {error && (
+              <p className="mt-1.5 text-xs text-rose-600 font-semibold flex items-center gap-1">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-500" />
+                <span>{error}</span>
+              </p>
+            )}
           </div>
 
           {/* Not Eligible / Permanent Flag Checkbox */}
@@ -106,7 +140,7 @@ export const RejectionReasonModal: React.FC<RejectionReasonModalProps> = ({
           <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-2">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleClose}
               className="w-full sm:w-auto px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors text-center"
             >
               {t('kanban.modal.cancel', 'Cancel')}

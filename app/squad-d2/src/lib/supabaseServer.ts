@@ -267,6 +267,10 @@ export async function ensureJobPostInD2(_jobId?: string): Promise<void> {
   // d2_job_posts removed - all operations now rely purely on d1_job_positions
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const toUuidOrNull = (value?: string | null): string | null =>
+  value && UUID_REGEX.test(value.trim()) ? value.trim() : null;
+
 /**
  * Fetch or verify active job position ID from d1_job_positions
  */
@@ -278,7 +282,7 @@ export async function getActiveJobPostId(preferredJobId?: string): Promise<strin
     if (preferredJobId) {
       const matches = await sql`
         SELECT id FROM d1_job_positions
-        WHERE id = ${preferredJobId} AND status_posisi ILIKE 'Active'
+        WHERE id::text = ${preferredJobId} AND status_posisi ILIKE 'Active'
         LIMIT 1
       `;
       if (matches.length > 0) {
@@ -379,7 +383,7 @@ export async function getJobPostById(id: string): Promise<JobPost | null> {
   try {
     const rows = await sql`
       SELECT * FROM d1_job_positions
-      WHERE id = ${id}
+      WHERE id::text = ${id}
       LIMIT 1
     `;
 
@@ -454,6 +458,7 @@ export async function insertCandidate(
 
     const startTime = Date.now();
     let insertedRows: any[];
+    const safeJobUuid = toUuidOrNull(safePayload.job_id);
     try {
       insertedRows = await sql`
         INSERT INTO d2_candidates (
@@ -461,17 +466,17 @@ export async function insertCandidate(
           registration_way, cv_file_path, certificate_file_path,
           stage, status, application_count, rejection_reason
         ) VALUES (
-          ${safePayload.job_id},
-          ${safePayload.full_name},
-          ${safePayload.gender},
-          ${safePayload.nik},
-          ${safePayload.email},
-          ${safePayload.phone_number},
-          ${safePayload.registration_way},
+          ${safeJobUuid}::uuid,
+          ${String(safePayload.full_name).slice(0, 255)},
+          ${safePayload.gender ? String(safePayload.gender).slice(0, 20) : null},
+          ${safePayload.nik ? String(safePayload.nik).slice(0, 16) : null},
+          ${safePayload.email ? String(safePayload.email).slice(0, 255) : null},
+          ${safePayload.phone_number ? String(safePayload.phone_number).slice(0, 50) : null},
+          ${String(safePayload.registration_way).slice(0, 50)},
           ${safePayload.cv_file_path},
           ${payload.certificate_file_path || null},
-          ${safePayload.stage},
-          ${safePayload.status},
+          ${String(safePayload.stage).slice(0, 50)},
+          ${String(safePayload.status).slice(0, 50)},
           ${safePayload.application_count},
           ${safePayload.rejection_reason || null}
         )
@@ -488,16 +493,16 @@ export async function insertCandidate(
             registration_way, cv_file_path, certificate_file_path,
             stage, status, application_count, rejection_reason
           ) VALUES (
-            ${safePayload.job_id},
-            ${safePayload.full_name},
-            ${safePayload.nik},
-            ${safePayload.email},
-            ${safePayload.phone_number},
-            ${safePayload.registration_way},
+            ${safeJobUuid}::uuid,
+            ${String(safePayload.full_name).slice(0, 255)},
+            ${safePayload.nik ? String(safePayload.nik).slice(0, 16) : null},
+            ${safePayload.email ? String(safePayload.email).slice(0, 255) : null},
+            ${safePayload.phone_number ? String(safePayload.phone_number).slice(0, 50) : null},
+            ${String(safePayload.registration_way).slice(0, 50)},
             ${safePayload.cv_file_path},
             ${payload.certificate_file_path || null},
-            ${safePayload.stage},
-            ${safePayload.status},
+            ${String(safePayload.stage).slice(0, 50)},
+            ${String(safePayload.status).slice(0, 50)},
             ${safePayload.application_count},
             ${safePayload.rejection_reason || null}
           )
@@ -863,19 +868,19 @@ export async function updateCandidateStatusAndLog(params: {
     const patchPromise = sql`
       UPDATE d2_candidates
       SET
-        status = ${normalizedStatus},
-        stage = ${targetStage},
-        updated_at = ${nowIso},
-        rejection_reason = CASE WHEN ${patchPayload.rejection_reason !== undefined} THEN ${patchPayload.rejection_reason || null} ELSE rejection_reason END,
-        rejected_at_stage = CASE WHEN ${patchPayload.rejected_at_stage !== undefined} THEN ${patchPayload.rejected_at_stage || null} ELSE rejected_at_stage END,
-        employee_user_id = CASE WHEN ${patchPayload.employee_user_id !== undefined} THEN ${patchPayload.employee_user_id || null} ELSE employee_user_id END,
-        initial_level = CASE WHEN ${patchPayload.initial_level !== undefined} THEN ${patchPayload.initial_level || null} ELSE initial_level END
-      WHERE id = ${candidateId}
+        status = ${String(normalizedStatus).slice(0, 50)},
+        stage = ${String(targetStage).slice(0, 50)},
+        updated_at = ${nowIso}::timestamptz,
+        rejection_reason = CASE WHEN ${patchPayload.rejection_reason !== undefined} THEN ${patchPayload.rejection_reason ?? null}::text ELSE rejection_reason END,
+        rejected_at_stage = CASE WHEN ${patchPayload.rejected_at_stage !== undefined} THEN ${patchPayload.rejected_at_stage ? String(patchPayload.rejected_at_stage).slice(0, 50) : null}::varchar(50) ELSE rejected_at_stage END,
+        employee_user_id = CASE WHEN ${patchPayload.employee_user_id !== undefined} THEN ${patchPayload.employee_user_id ? String(patchPayload.employee_user_id).slice(0, 50) : null}::varchar(50) ELSE employee_user_id END,
+        initial_level = CASE WHEN ${patchPayload.initial_level !== undefined} THEN ${patchPayload.initial_level ? String(patchPayload.initial_level).slice(0, 50) : null}::varchar(50) ELSE initial_level END
+      WHERE id::text = ${candidateId}
       RETURNING *
     `;
 
     // 2. Prepare Immutable Audit Log Record into d2_audit_logs (TR-09) via Neon SQL
-    const auditChangeReason = reason || `Pipeline stage transitioned from ${oldStatus} to ${newStatus}`;
+    const auditChangeReason = String(reason || `Pipeline stage transitioned from ${oldStatus} to ${newStatus}`).slice(0, 255);
     const auditPromise = sql`
       INSERT INTO d2_audit_logs (
         candidate_id,
@@ -885,12 +890,12 @@ export async function updateCandidateStatusAndLog(params: {
         change_reason,
         created_at
       ) VALUES (
-        ${candidateId},
-        ${actorName},
-        ${oldStatus},
-        ${newStatus},
+        ${candidateId}::uuid,
+        ${String(actorName || 'Budi Santoso').slice(0, 100)},
+        ${String(oldStatus || '').slice(0, 50)},
+        ${String(newStatus || '').slice(0, 50)},
         ${auditChangeReason},
-        ${nowIso}
+        ${nowIso}::timestamptz
       )
       RETURNING id
     `.catch((e) => {
@@ -926,11 +931,13 @@ export async function updateCandidateStatusAndLog(params: {
     }
 
     // 3. Record Rejection into d2_application_history if rejected (FR-D2-005 FR-05.5, TR-10 Read-Only)
+    const safeCandidateJobUuid = toUuidOrNull(updatedCandidate?.job_id);
     if (newStatus === 'rejected') {
       try {
-        const histEmail = updatedCandidate?.email || '';
-        const histName = updatedCandidate?.full_name || '';
-        const histJobTitle = resolvedTitle !== 'Unknown Position' ? resolvedTitle : 'Backend Engineer';
+        const histEmail = String(updatedCandidate?.email || '').slice(0, 255);
+        const histName = String(updatedCandidate?.full_name || '').slice(0, 150);
+        const histJobTitle = String(resolvedTitle !== 'Unknown Position' ? resolvedTitle : 'Backend Engineer').slice(0, 255);
+        const histNik = updatedCandidate?.nik ? String(updatedCandidate.nik).slice(0, 16) : null;
 
         await sql`
           INSERT INTO d2_application_history (
@@ -950,16 +957,16 @@ export async function updateCandidateStatusAndLog(params: {
             is_read_only,
             is_deleted
           ) VALUES (
-            ${candidateId},
+            ${candidateId}::uuid,
             ${histEmail},
-            ${updatedCandidate?.nik || null},
+            ${histNik},
             ${histName},
-            ${updatedCandidate?.job_id || null},
+            ${safeCandidateJobUuid}::uuid,
             ${histJobTitle},
-            ${nowIso},
+            ${nowIso}::timestamptz,
             ${updatedCandidate?.application_count || 1},
             'rejected',
-            ${effectiveRejectedStage},
+            ${String(effectiveRejectedStage).slice(0, 50)},
             NULL,
             ${`Tahap seleksi: ${effectiveRejectedStage} -> rejected`},
             ${reason || 'Kandidat belum memenuhi kualifikasi standar.'},
@@ -976,13 +983,14 @@ export async function updateCandidateStatusAndLog(params: {
     // DOD Item 4: Only executed when candidate is accepted/hired, NEVER when status is offered!
     if (isAccepted) {
       try {
-        const histEmail = updatedCandidate?.email || '';
-        const histName = updatedCandidate?.full_name || '';
-        const histJobTitle = resolvedTitle !== 'Unknown Position' ? resolvedTitle : 'Backend Engineer';
+        const histEmail = String(updatedCandidate?.email || '').slice(0, 255);
+        const histName = String(updatedCandidate?.full_name || '').slice(0, 150);
+        const histJobTitle = String(resolvedTitle !== 'Unknown Position' ? resolvedTitle : 'Backend Engineer').slice(0, 255);
+        const histNik = updatedCandidate?.nik ? String(updatedCandidate.nik).slice(0, 16) : null;
 
         const existingRecords = await sql`
           SELECT id FROM d2_application_history
-          WHERE candidate_id = ${candidateId}
+          WHERE candidate_id::text = ${candidateId}
           ORDER BY application_date DESC
           LIMIT 1
         `;
@@ -992,13 +1000,13 @@ export async function updateCandidateStatusAndLog(params: {
             UPDATE d2_application_history
             SET
               status = 'accepted',
-              employee_user_id = ${resolvedUserId},
-              initial_level = ${formattedInitialLevel},
-              employment_type = ${mappedTier},
-              generated_user_id = ${resolvedUserId},
-              accepted_at = ${nowIso},
+              employee_user_id = ${resolvedUserId ? String(resolvedUserId).slice(0, 50) : null},
+              initial_level = ${String(formattedInitialLevel).slice(0, 50)},
+              employment_type = ${String(mappedTier).slice(0, 50)},
+              generated_user_id = ${resolvedUserId ? String(resolvedUserId).slice(0, 50) : null},
+              accepted_at = ${nowIso}::timestamptz,
               assessment_notes = ${reason || `Resmi diterima menjadi karyawan (${formattedInitialLevel}) dengan User ID: ${resolvedUserId}`}
-            WHERE id = ${existingRecords[0].id}
+            WHERE id::text = ${String(existingRecords[0].id)}
           `;
         } else {
           await sql`
@@ -1023,20 +1031,20 @@ export async function updateCandidateStatusAndLog(params: {
               is_read_only,
               is_deleted
             ) VALUES (
-              ${candidateId},
+              ${candidateId}::uuid,
               ${histEmail},
-              ${updatedCandidate?.nik || null},
+              ${histNik},
               ${histName},
-              ${updatedCandidate?.job_id || null},
+              ${safeCandidateJobUuid}::uuid,
               ${histJobTitle},
-              ${nowIso},
+              ${nowIso}::timestamptz,
               ${updatedCandidate?.application_count || 1},
               'accepted',
-              ${resolvedUserId},
-              ${formattedInitialLevel},
-              ${mappedTier},
-              ${resolvedUserId},
-              ${nowIso},
+              ${resolvedUserId ? String(resolvedUserId).slice(0, 50) : null},
+              ${String(formattedInitialLevel).slice(0, 50)},
+              ${String(mappedTier).slice(0, 50)},
+              ${resolvedUserId ? String(resolvedUserId).slice(0, 50) : null},
+              ${nowIso}::timestamptz,
               NULL,
               ${reason || `Resmi diterima menjadi karyawan (${formattedInitialLevel}) dengan User ID: ${resolvedUserId}`},
               NULL,
@@ -1084,7 +1092,7 @@ export async function updateCandidateStatusAndLog(params: {
       // Resilient fallback: fetch email from d2_candidates if not returned in RETURNING representation
       try {
         const candQueryRes = await sql`
-          SELECT full_name, email FROM d2_candidates WHERE id = ${candidateId} LIMIT 1
+          SELECT full_name, email FROM d2_candidates WHERE id::text = ${candidateId} LIMIT 1
         `;
         if (candQueryRes && candQueryRes[0]?.email) {
           const { sendStatusUpdateEmail } = await import('./emailService');
@@ -1151,16 +1159,16 @@ export async function softDeleteCandidate(params: {
       SET
         is_deleted = true,
         stage = 'deleted',
-        updated_at = ${nowIso},
+        updated_at = ${nowIso}::timestamptz,
         rejection_reason = ${rejectionReason}
-      WHERE id = ${candidateId}
+      WHERE id::text = ${candidateId}
     `;
 
     // 2. Soft-delete corresponding records in d2_application_history
     await sql`
       UPDATE d2_application_history
       SET is_deleted = true
-      WHERE candidate_id = ${candidateId}
+      WHERE candidate_id::text = ${candidateId}
     `.catch(() => {});
 
     // 3. Record audit log
@@ -1173,12 +1181,12 @@ export async function softDeleteCandidate(params: {
         change_reason,
         created_at
       ) VALUES (
-        ${candidateId},
-        ${actorName},
+        ${toUuidOrNull(candidateId)}::uuid,
+        ${String(actorName).slice(0, 100)},
         'kanban',
         'deleted',
-        ${reason},
-        ${nowIso}
+        ${String(reason).slice(0, 255)},
+        ${nowIso}::timestamptz
       )
     `.catch(() => {});
 
@@ -1211,7 +1219,7 @@ export async function getAuditLogs(candidateId?: string, limit = 50): Promise<Au
           json_build_object('full_name', c.full_name, 'email', c.email) as d2_candidates
         FROM d2_audit_logs a
         LEFT JOIN d2_candidates c ON a.candidate_id = c.id
-        WHERE a.candidate_id = ${candidateId}
+        WHERE a.candidate_id::text = ${candidateId}
         ORDER BY a.created_at DESC
         LIMIT ${limit}
       `;

@@ -167,9 +167,15 @@ async function getOrCreateCandidateState(candidateId: string): Promise<Candidate
  */
 async function tryPersistToSupabase(state: CandidateEvaluationState, calculation: any) {
   try {
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!uuidRegex.test(state.candidateId)) return;
+
     const sql = getNeonSql();
     const nowIso = new Date().toISOString();
     const detailsJson = JSON.stringify(state.requirements);
+    const safePositionId = state.positionId && uuidRegex.test(String(state.positionId))
+      ? String(state.positionId)
+      : null;
 
     const existing = await sql`
       SELECT id FROM d2_fit_proper_evaluations
@@ -181,7 +187,7 @@ async function tryPersistToSupabase(state: CandidateEvaluationState, calculation
       await sql`
         UPDATE d2_fit_proper_evaluations
         SET
-          position_id = ${state.positionId || null},
+          position_id = ${safePositionId}::uuid,
           threshold_percentage = ${state.threshold},
           total_requirements = ${calculation.totalCount},
           fulfilled_requirements = ${calculation.fulfilledCount},
@@ -191,8 +197,8 @@ async function tryPersistToSupabase(state: CandidateEvaluationState, calculation
           evaluation_details = ${detailsJson}::jsonb,
           decision = ${state.decision || null},
           notes = ${state.decisionNotes || null},
-          updated_at = ${nowIso}
-        WHERE id = ${existing[0].id}
+          updated_at = ${nowIso}::timestamptz
+        WHERE id::text = ${String(existing[0].id)}
       `;
     } else {
       await sql`
@@ -211,8 +217,8 @@ async function tryPersistToSupabase(state: CandidateEvaluationState, calculation
           is_deleted,
           updated_at
         ) VALUES (
-          ${state.candidateId},
-          ${state.positionId || null},
+          ${state.candidateId}::uuid,
+          ${safePositionId}::uuid,
           ${state.threshold},
           ${calculation.totalCount},
           ${calculation.fulfilledCount},
@@ -223,7 +229,7 @@ async function tryPersistToSupabase(state: CandidateEvaluationState, calculation
           ${state.decision || null},
           ${state.decisionNotes || null},
           false,
-          ${nowIso}
+          ${nowIso}::timestamptz
         )
       `;
     }
@@ -354,7 +360,7 @@ export async function POST(request: NextRequest) {
       });
 
       // Update candidate status and write immutable audit log to d2_audit_logs
-      await updateCandidateStatusAndLog({
+      const updateResult = await updateCandidateStatusAndLog({
         candidateId,
         newStatus,
         oldStatus: 'assessment',
@@ -363,6 +369,13 @@ export async function POST(request: NextRequest) {
         rejectedAtStage: 'Assessment',
         jobTitle: state.positionTitle,
       });
+
+      if (!updateResult.success) {
+        return NextResponse.json(
+          { success: false, message: updateResult.error || 'Gagal memperbarui status kandidat.' },
+          { status: 400 }
+        );
+      }
 
       return NextResponse.json({
         success: true,

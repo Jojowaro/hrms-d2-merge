@@ -54,11 +54,12 @@ export async function updateCandidateStatusAction(
 ): Promise<UpdateStatusResult> {
   const startTime = Date.now();
   try {
-    let finalReason = input.reason;
+    const trimmedReason = typeof input.reason === 'string' ? input.reason.trim() : '';
+    let finalReason = trimmedReason || undefined;
     if (input.newStatus === 'rejected') {
       if (input.isNotEligible) {
-        finalReason = `Not Eligible: ${input.reason || 'Permanent rejection recorded via Kanban'}`;
-      } else if (!input.reason) {
+        finalReason = `Not Eligible: ${trimmedReason || 'Permanent rejection recorded via Kanban'}`;
+      } else if (!trimmedReason) {
         finalReason = 'Moved to Rejected status via Kanban';
       }
     }
