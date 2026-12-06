@@ -31,12 +31,12 @@ yarn-error.log*
 
 # environment variables and secrets
 .env
-.env*
-.env*.local
-*.env
-*.env.*
-!.env.example
-!.env.template
+.env.local
+.env.example
+# .env*
+# .env*.local
+# *.env
+# *.env.*
 
 # credentials, secret keys, API tokens, and certificates
 *.key
