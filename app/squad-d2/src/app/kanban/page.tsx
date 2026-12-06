@@ -615,7 +615,8 @@ export default function KanbanPage() {
             failureError = clientData.message || 'Server rejected status update';
           }
         } else {
-          failureError = `API error status: ${clientRes.status}`;
+          const errData = await clientRes.json().catch(() => null);
+          failureError = errData?.message || `API error status: ${clientRes.status}`;
         }
       } catch (apiErr: unknown) {
         failureError = apiErr instanceof Error ? apiErr.message : String(apiErr);
@@ -698,9 +699,13 @@ export default function KanbanPage() {
 
     saveInterviewSchedule(candidate.id, data);
 
+    const scheduleDetail = data.scheduleType === 'onsite'
+      ? `Location: ${data.locationAddress || '-'}`
+      : `Link: ${data.meetLink || '-'}`;
+
     if (isEdit) {
       const actorName = currentUser ? `${currentUser.name} (${currentUser.role})` : 'HR Specialist';
-      const reason = `Interview rescheduled: ${data.date} ${data.hour}:${data.minute} (Link: ${data.meetLink})`;
+      const reason = `Interview rescheduled: ${data.date} ${data.hour}:${data.minute} (${scheduleDetail})`;
       try {
         await updateCandidateStatusAction({
           candidateId: candidate.id,
@@ -724,7 +729,7 @@ export default function KanbanPage() {
       return;
     }
 
-    const reason = `Interview scheduled: ${data.date} ${data.hour}:${data.minute} (Link: ${data.meetLink})`;
+    const reason = `Interview scheduled: ${data.date} ${data.hour}:${data.minute} (${scheduleDetail})`;
     await executeStatusTransition(candidate.id, 'interview', reason, false, data);
   };
 
@@ -768,7 +773,7 @@ export default function KanbanPage() {
   const handleConfirmRejection = (reason: string, isNotEligible: boolean) => {
     if (!rejectionTarget) return;
     const stageGugur = rejectionTarget.status;
-    executeStatusTransition(rejectionTarget.id, 'rejected', reason, isNotEligible, undefined, undefined, undefined, stageGugur);
+    executeStatusTransition(rejectionTarget.id, 'rejected', reason.trim(), isNotEligible, undefined, undefined, undefined, stageGugur);
     setRejectionModalOpen(false);
     setRejectionTarget(null);
   };

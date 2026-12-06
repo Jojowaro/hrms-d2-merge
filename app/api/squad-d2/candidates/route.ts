@@ -147,11 +147,12 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    let finalReason = reason;
+    const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
+    let finalReason = trimmedReason || undefined;
     if (newStatus === 'rejected') {
       if (isNotEligible) {
-        finalReason = `Not Eligible: ${reason || 'Permanent rejection recorded via API'}`;
-      } else if (!reason) {
+        finalReason = `Not Eligible: ${trimmedReason || 'Permanent rejection recorded via API'}`;
+      } else if (!trimmedReason) {
         finalReason = 'Moved to Rejected status via API';
       }
     }

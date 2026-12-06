@@ -53,6 +53,18 @@ const formatDateDisplay = (dateStr: string, isIndonesian: boolean) => {
   return `${d} ${monthName} ${y}`;
 };
 
+const isValidMeetingUrl = (value: string): boolean => {
+  const trimmed = value.trim();
+  if (!trimmed || /\s/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    return parsed.hostname === 'localhost' || /^([a-z0-9-]+\.)+[a-z]{2,}$/i.test(parsed.hostname);
+  } catch {
+    return false;
+  }
+};
+
 export const TransferEmailModal: React.FC<TransferEmailModalProps> = ({
   isOpen,
   candidate,
@@ -199,8 +211,14 @@ export const TransferEmailModal: React.FC<TransferEmailModalProps> = ({
       newErrors.time = t('kanban.interviewModal.errorTime', 'Must be filled');
     }
 
-    if (scheduleType === 'online' && !meetLink.trim()) {
-      newErrors.meetLink = t('kanban.interviewModal.errorMeetLink', 'Meeting link must be filled');
+    if (scheduleType === 'online') {
+      if (!meetLink.trim()) {
+        newErrors.meetLink = t('kanban.interviewModal.errorMeetLink', 'Meeting link must be filled');
+      } else if (!isValidMeetingUrl(meetLink)) {
+        newErrors.meetLink = language === 'id'
+          ? 'Format link meeting tidak valid'
+          : 'Invalid meeting link format';
+      }
     }
 
     if (
@@ -569,15 +587,13 @@ export const TransferEmailModal: React.FC<TransferEmailModalProps> = ({
                         value={meetLink}
                         onChange={(e) => {
                           setMeetLink(e.target.value);
-                          if (e.target.value.trim()) {
-                            setErrors((prev) => {
-                              const next = { ...prev };
-                              delete next.meetLink;
-                              return next;
-                            });
-                          }
+                          setErrors((prev) => {
+                            const next = { ...prev };
+                            delete next.meetLink;
+                            return next;
+                          });
                         }}
-                        placeholder={t('kanban.interviewModal.inputMeetingLink', 'Input meeting link')}
+                        placeholder={t('kanban.interviewModal.inputMeetingLink', 'https://meet.google.com/...')}
                         className={`w-full sm:w-[240px] px-3.5 py-2 rounded-xl border text-slate-800 bg-[#f8fafc] text-xs font-mono focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-colors placeholder:text-slate-400 placeholder:font-sans ${
                           errors.meetLink ? 'border-rose-500 shadow-[0_0_0_1px_rgba(244,63,94,0.3)]' : 'border-slate-300'
                         }`}

@@ -119,6 +119,7 @@ function FitProperContent() {
   const [isPassModalOpen, setIsPassModalOpen] = useState(false);
   const [isRejectModalOpen, setIsRejectModalOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
+  const [rejectReasonError, setRejectReasonError] = useState('');
   const [decisionState, setDecisionState] = useState<string | null>(null);
 
   // Repeat Applicant Info (FR-D2-005)
@@ -633,6 +634,17 @@ function FitProperContent() {
 
   // Decision Making Handler (FR-03.3 & FR-03.4)
   const handleExecuteDecision = async (decision: 'Lolos Fit & Proper' | 'Tolak', reason?: string) => {
+    const trimmedReason = (reason ?? '').trim();
+    if (decision === 'Tolak' && !trimmedReason) {
+      setRejectReasonError(
+        language === 'id'
+          ? 'Alasan penolakan wajib diisi.'
+          : 'Rejection reason is required.'
+      );
+      return;
+    }
+
+    setRejectReasonError('');
     setIsDecisionPending(true);
     try {
       const res = await fetch('/api/squad-d2/fit-proper', {
@@ -642,7 +654,7 @@ function FitProperContent() {
           candidateId,
           action: 'decision',
           decision,
-          reason,
+          reason: trimmedReason || undefined,
         }),
       });
       const json = await res.json();
@@ -652,10 +664,11 @@ function FitProperContent() {
         setCandidate((prev) => (prev ? { 
           ...prev, 
           status: json.status as any,
-          rejection_reason: decision === 'Tolak' ? (reason || 'Tidak memenuhi kualifikasi standar posisi (Gagal Fit & Proper)') : prev.rejection_reason,
+          rejection_reason: decision === 'Tolak' ? (trimmedReason || 'Tidak memenuhi kualifikasi standar posisi (Gagal Fit & Proper)') : prev.rejection_reason,
         } : prev));
         setIsRejectModalOpen(false);
         setRejectReason('');
+        setRejectReasonError('');
 
         if (decision === 'Tolak') {
           const newRejectionItem = {
@@ -1445,7 +1458,10 @@ function FitProperContent() {
                   <button
                     type="button"
                     disabled={!isManager || isDecisionPending}
-                    onClick={() => setIsRejectModalOpen(true)}
+                    onClick={() => {
+                      setRejectReasonError('');
+                      setIsRejectModalOpen(true);
+                    }}
                     className={`px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all shadow-xs ${
                       isManager
                         ? 'bg-[#e11d48] hover:bg-rose-700 active:scale-95 text-white cursor-pointer'
@@ -2342,7 +2358,10 @@ function FitProperContent() {
               </h3>
               <button
                 type="button"
-                onClick={() => setIsRejectModalOpen(false)}
+                onClick={() => {
+                  setIsRejectModalOpen(false);
+                  setRejectReasonError('');
+                }}
                 className="p-1 rounded-lg text-slate-400 hover:text-slate-600"
               >
                 <X className="w-4 h-4" />
@@ -2356,21 +2375,40 @@ function FitProperContent() {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  {t('fitProper.rejectModal.rejectionReasonLabel', 'Alasan Penolakan (Catatan Fit & Proper)')}
+                  {t('fitProper.rejectModal.rejectionReasonLabel', 'Alasan Penolakan (Catatan Fit & Proper)')} <span className="text-rose-500">*</span>
                 </label>
                 <textarea
                   rows={3}
                   value={rejectReason}
-                  onChange={(e) => setRejectReason(e.target.value)}
+                  aria-invalid={Boolean(rejectReasonError)}
+                  onChange={(e) => {
+                    setRejectReason(e.target.value);
+                    if (rejectReasonError && e.target.value.trim()) {
+                      setRejectReasonError('');
+                    }
+                  }}
                   placeholder={t('fitProper.rejectModal.rejectionReasonPlaceholder', { threshold, missing: missingRequirements }, `Contoh: Kualifikasi teknis belum memenuhi target minimal ${threshold}% (${missingRequirements} syarat belum terpenuhi).`)}
-                  className="w-full p-3 rounded-xl border border-slate-300 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500"
+                  className={`w-full p-3 rounded-xl border text-xs text-slate-800 focus:outline-none focus:ring-2 ${
+                    rejectReasonError
+                      ? 'border-rose-500 ring-1 ring-rose-500/30 focus:ring-rose-500/20 focus:border-rose-500'
+                      : 'border-slate-300 focus:ring-rose-500/20 focus:border-rose-500'
+                  }`}
                 />
+                {rejectReasonError && (
+                  <p className="mt-1.5 text-xs text-rose-600 font-semibold flex items-center gap-1">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-500" />
+                    <span>{rejectReasonError}</span>
+                  </p>
+                )}
               </div>
 
               <div className="flex items-center justify-end gap-2.5 pt-2">
                 <button
                   type="button"
-                  onClick={() => setIsRejectModalOpen(false)}
+                  onClick={() => {
+                    setIsRejectModalOpen(false);
+                    setRejectReasonError('');
+                  }}
                   className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100"
                 >
                   {t('common.cancel', 'Batal')}
