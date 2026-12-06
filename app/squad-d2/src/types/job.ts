@@ -24,3 +24,18 @@ export interface JobFilterParams {
   department?: string;
   location?: string;
 }
+
+export interface JobOpeningItem {
+  id: string;
+  opening_id: string | null;
+  job_code: string;
+  nama_posisi: string;
+  departemen: string;
+  deskripsi_posisi: string | null;
+  location: string;
+  status_posisi: string;
+  is_open: boolean;
+  updated_by: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}

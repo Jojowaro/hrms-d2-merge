@@ -67,6 +67,11 @@ const MENU_SECTIONS: MenuSection[] = [
         activePrefixes: ["/squad-d2/src/app/kanban", "/fit-proper", "/squad-d2/src/app/fit-proper"],
       },
       {
+        label: { id: "Manajemen Lowongan", en: "Job Openings" },
+        href: "/recruitment/job-openings",
+        activePrefixes: ["/job-openings", "/squad-d2/src/app/job-openings"],
+      },
+      {
         label: { id: "Portal Lowongan Kerja", en: "Job Portal" },
         href: "/jobs",
         activePrefixes: ["/registration-form", "/squad-d2/src/app/jobs", "/squad-d2/src/app/register"],

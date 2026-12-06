@@ -23,7 +23,7 @@ export interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({ badgeTitle = 'HRMS' }) => {
   const pathname = usePathname();
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
 
   const getPathLabel = () => {
     if (pathname?.includes('/kanban')) {
@@ -31,6 +31,9 @@ export const Header: React.FC<HeaderProps> = ({ badgeTitle = 'HRMS' }) => {
     }
     if (pathname?.includes('/fit-proper')) {
       return t('nav.fitProper', 'Fit & Proper');
+    }
+    if (pathname?.includes('/job-openings')) {
+      return language === 'id' ? 'Manajemen Lowongan Kerja' : 'Job Opening Management';
     }
     if (pathname?.includes('/job') || pathname?.includes('/register') || pathname?.includes('/registration-form')) {
       return t('nav.jobListRegister', 'Job List & Register');

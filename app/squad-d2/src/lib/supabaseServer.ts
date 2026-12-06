@@ -7,6 +7,7 @@
  */
 
 import { Candidate, CandidateWithJob, AuditLog, CandidateStatus, JobPost } from '../types/candidate';
+import type { JobOpeningItem } from '../types/job';
 import { mapStatusToStage } from '../types/kanban';
 import type { InterviewDetails } from './emailService';
 import { getPrisma } from '@/lib/neon/prisma';
@@ -271,73 +272,245 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const toUuidOrNull = (value?: string | null): string | null =>
   value && UUID_REGEX.test(value.trim()) ? value.trim() : null;
 
+let jobOpeningsTableReady = false;
+
 /**
- * Fetch or verify active job position ID from d1_job_positions
+ * Ensure Squad D2 job openings configuration table exists in Neon DB.
  */
-export async function getActiveJobPostId(preferredJobId?: string): Promise<string> {
-  const fallbackJobId = 'b1333b20-de39-4e9c-a768-59bbf9a8e94f';
+export async function ensureD2JobOpeningsTable(): Promise<void> {
+  if (jobOpeningsTableReady) return;
+  const prisma = getPrisma();
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS public.d2_job_openings (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      job_id UUID NOT NULL UNIQUE REFERENCES public.d1_job_positions(id) ON DELETE CASCADE,
+      is_open BOOLEAN NOT NULL DEFAULT false,
+      updated_by VARCHAR(150),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await prisma.$executeRawUnsafe(`
+    CREATE INDEX IF NOT EXISTS idx_d2_job_openings_is_open
+    ON public.d2_job_openings (is_open)
+  `);
+  jobOpeningsTableReady = true;
+}
+
+/**
+ * Fetch active D1 positions joined with Squad D2 open/closed status for HR management.
+ */
+export async function getJobOpeningsForManagement(): Promise<JobOpeningItem[]> {
+  const sql = getNeonSql();
+  await ensureD2JobOpeningsTable();
+
+  const rows = await sql`
+    SELECT
+      p.id::text AS id,
+      p.job_code,
+      p.nama_posisi,
+      p.departemen,
+      p.deskripsi_posisi,
+      COALESCE(NULLIF(BTRIM(to_jsonb(p)->>'location'), ''), 'HQ - Menara MTH') AS location,
+      p.status_posisi,
+      p.created_at,
+      o.id::text AS opening_id,
+      COALESCE(o.is_open, false) AS is_open,
+      o.updated_by,
+      o.updated_at
+    FROM public.d1_job_positions p
+    LEFT JOIN public.d2_job_openings o ON p.id = o.job_id
+    WHERE p.status_posisi ILIKE 'Active'
+    ORDER BY p.nama_posisi ASC
+  `;
+
+  return (Array.isArray(rows) ? rows : []).map((row: any) => ({
+    id: String(row.id),
+    opening_id: row.opening_id ? String(row.opening_id) : null,
+    job_code: String(row.job_code || ''),
+    nama_posisi: String(row.nama_posisi || ''),
+    departemen: String(row.departemen || 'PT Andima Transportindo'),
+    deskripsi_posisi: row.deskripsi_posisi ? String(row.deskripsi_posisi) : null,
+    location: String(row.location || 'HQ - Menara MTH'),
+    status_posisi: String(row.status_posisi || 'Active'),
+    is_open: Boolean(row.is_open),
+    updated_by: row.updated_by ? String(row.updated_by) : null,
+    created_at: row.created_at ? new Date(row.created_at).toISOString() : null,
+    updated_at: row.updated_at ? new Date(row.updated_at).toISOString() : null,
+  }));
+}
+
+/**
+ * Create or update open/closed status for a D1 job position in public.d2_job_openings.
+ */
+export async function upsertJobOpeningStatus(params: {
+  jobId: string;
+  isOpen: boolean;
+  updatedBy?: string;
+}): Promise<{ success: boolean; data?: JobOpeningItem; error?: string }> {
+  const safeJobId = toUuidOrNull(params.jobId);
+  if (!safeJobId) {
+    return { success: false, error: 'Format job_id tidak valid.' };
+  }
+
+  const sql = getNeonSql();
+  try {
+    await ensureD2JobOpeningsTable();
+
+    const activePos = await sql`
+      SELECT id::text AS id
+      FROM public.d1_job_positions
+      WHERE id::text = ${safeJobId} AND status_posisi ILIKE 'Active'
+      LIMIT 1
+    `;
+    if (!Array.isArray(activePos) || activePos.length === 0) {
+      return {
+        success: false,
+        error: 'Posisi pekerjaan tidak ditemukan atau statusnya tidak Active di master D1.',
+      };
+    }
+
+    const safeUpdatedBy = String(params.updatedBy || 'HR Staff').trim().slice(0, 150) || 'HR Staff';
+
+    await sql`
+      INSERT INTO public.d2_job_openings (job_id, is_open, updated_by, updated_at)
+      VALUES (${safeJobId}::uuid, ${Boolean(params.isOpen)}, ${safeUpdatedBy}, NOW())
+      ON CONFLICT (job_id) DO UPDATE
+      SET is_open = EXCLUDED.is_open,
+          updated_by = EXCLUDED.updated_by,
+          updated_at = NOW()
+      RETURNING id
+    `;
+
+    const updatedRows = await sql`
+      SELECT
+        p.id::text AS id,
+        p.job_code,
+        p.nama_posisi,
+        p.departemen,
+        p.deskripsi_posisi,
+        COALESCE(NULLIF(BTRIM(to_jsonb(p)->>'location'), ''), 'HQ - Menara MTH') AS location,
+        p.status_posisi,
+        p.created_at,
+        o.id::text AS opening_id,
+        COALESCE(o.is_open, false) AS is_open,
+        o.updated_by,
+        o.updated_at
+      FROM public.d1_job_positions p
+      LEFT JOIN public.d2_job_openings o ON p.id = o.job_id
+      WHERE p.id::text = ${safeJobId}
+      LIMIT 1
+    `;
+
+    const row: any = updatedRows?.[0];
+    if (!row) {
+      return { success: false, error: 'Gagal membaca ulang status lowongan setelah disimpan.' };
+    }
+
+    return {
+      success: true,
+      data: {
+        id: String(row.id),
+        opening_id: row.opening_id ? String(row.opening_id) : null,
+        job_code: String(row.job_code || ''),
+        nama_posisi: String(row.nama_posisi || ''),
+        departemen: String(row.departemen || 'PT Andima Transportindo'),
+        deskripsi_posisi: row.deskripsi_posisi ? String(row.deskripsi_posisi) : null,
+        location: String(row.location || 'HQ - Menara MTH'),
+        status_posisi: String(row.status_posisi || 'Active'),
+        is_open: Boolean(row.is_open),
+        updated_by: row.updated_by ? String(row.updated_by) : null,
+        created_at: row.created_at ? new Date(row.created_at).toISOString() : null,
+        updated_at: row.updated_at ? new Date(row.updated_at).toISOString() : null,
+      },
+    };
+  } catch (err: unknown) {
+    jobOpeningsTableReady = false;
+    const msg = err instanceof Error ? err.message : String(err);
+    return { success: false, error: `Gagal memperbarui status lowongan: ${msg}` };
+  }
+}
+
+/**
+ * Verify that the selected (or first available) job position is Active in D1 AND Open (is_open = true) in d2_job_openings.
+ */
+export async function getActiveJobPostId(preferredJobId?: string): Promise<string | null> {
   const sql = getNeonSql();
 
   try {
+    await ensureD2JobOpeningsTable();
+
     if (preferredJobId) {
       const matches = await sql`
-        SELECT id FROM d1_job_positions
-        WHERE id::text = ${preferredJobId} AND status_posisi ILIKE 'Active'
+        SELECT p.id::text AS id
+        FROM public.d1_job_positions p
+        INNER JOIN public.d2_job_openings o ON p.id = o.job_id
+        WHERE p.id::text = ${preferredJobId}
+          AND p.status_posisi ILIKE 'Active'
+          AND o.is_open = true
         LIMIT 1
       `;
-      if (matches.length > 0) {
-        return matches[0].id;
+      if (Array.isArray(matches) && matches.length > 0) {
+        return String(matches[0].id);
       }
+      return null;
     }
 
     const rows = await sql`
-      SELECT id FROM d1_job_positions
-      WHERE status_posisi ILIKE 'Active'
+      SELECT p.id::text AS id
+      FROM public.d1_job_positions p
+      INNER JOIN public.d2_job_openings o ON p.id = o.job_id
+      WHERE p.status_posisi ILIKE 'Active'
+        AND o.is_open = true
+      ORDER BY p.nama_posisi ASC
       LIMIT 1
     `;
-    if (rows.length > 0) {
-      return rows[0].id;
+    if (Array.isArray(rows) && rows.length > 0) {
+      return String(rows[0].id);
     }
   } catch (err) {
-    console.warn('[Squad D2 Neon] Job position lookup error, using default active pool ID:', err);
+    console.warn('[Squad D2 Neon] Job opening verification error:', err);
   }
 
-  return fallbackJobId;
+  return null;
 }
 
 import { DEFAULT_ACTIVE_JOB_POSTS } from '../constants/jobs';
 export { DEFAULT_ACTIVE_JOB_POSTS };
 
 /**
- * Fetch list of active job positions from Neon d1_job_positions table in real-time
+ * Fetch list of public job positions: MUST be Active in d1_job_positions AND Open (is_open = true) in d2_job_openings.
  */
 export async function getActiveJobPosts(): Promise<JobPost[]> {
   const sql = getNeonSql();
 
   try {
-    // 1. Query active positions from d1_job_positions table
-    let data = await sql`
-      SELECT * FROM d1_job_positions
-      WHERE status_posisi ILIKE 'Active'
-      ORDER BY nama_posisi ASC
+    await ensureD2JobOpeningsTable();
+
+    const data = await sql`
+      SELECT
+        p.id::text AS id,
+        p.job_code,
+        p.nama_posisi,
+        p.departemen,
+        p.deskripsi_posisi,
+        COALESCE(NULLIF(BTRIM(to_jsonb(p)->>'location'), ''), 'HQ - Menara MTH') AS location,
+        p.status_posisi,
+        p.created_at
+      FROM public.d1_job_positions p
+      INNER JOIN public.d2_job_openings o ON p.id = o.job_id
+      WHERE p.status_posisi ILIKE 'Active'
+        AND o.is_open = true
+      ORDER BY p.nama_posisi ASC
     `;
 
-    // 2. If no explicit 'Active' rows found, load all non-deleted positions
-    if (!data || data.length === 0) {
-      data = await sql`
-        SELECT * FROM d1_job_positions
-        WHERE status_posisi NOT ILIKE 'Deleted'
-        ORDER BY nama_posisi ASC
-      `;
-    }
-
-    if (data && data.length > 0) {
-      const mapped: JobPost[] = data.map((item: any) => ({
-        id: item.id,
-        title: item.nama_posisi,
+    if (Array.isArray(data) && data.length > 0) {
+      return data.map((item: any) => ({
+        id: String(item.id),
+        title: String(item.nama_posisi),
         department: item.departemen || 'PT Andima Transportindo',
-        status: (item.status_posisi || 'active').toLowerCase() === 'active' ? 'active' : 'inactive',
-        created_at: item.created_at,
+        status: 'active',
+        created_at: item.created_at ? new Date(item.created_at).toISOString() : undefined,
         description:
           item.deskripsi_posisi ||
           'Bergabunglah bersama tim profesional PT Andima Transportindo dan dukung keunggulan logistik nasional.',
@@ -350,51 +523,49 @@ export async function getActiveJobPosts(): Promise<JobPost[]> {
         ].filter(Boolean),
         location: item.location || 'HQ - Menara MTH',
       }));
-
-      // Append coming soon placeholder card if not present
-      if (!mapped.some((j) => j.isPlaceholder || j.title === 'XXX')) {
-        mapped.push({
-          id: 'placeholder-xxx-future',
-          title: 'XXX',
-          department: 'Future Operations',
-          status: 'coming_soon' as any,
-          isPlaceholder: true,
-          description: '',
-          tags: [],
-          location: 'Location Pending',
-        });
-      }
-
-      return mapped;
     }
   } catch (err) {
-    console.warn('[Squad D2 Neon] Failed to fetch active job positions from d1_job_positions, using fallback list:', err);
+    console.warn('[Squad D2 Neon] Failed to fetch open job positions from d2_job_openings:', err);
   }
 
-  return DEFAULT_ACTIVE_JOB_POSTS;
+  return [];
 }
 
 /**
- * Fetch a single job position by ID from d1_job_positions table
+ * Fetch a single open job position by ID (Active in D1 AND is_open = true in d2_job_openings).
  */
 export async function getJobPostById(id: string): Promise<JobPost | null> {
   const sql = getNeonSql();
 
   try {
+    await ensureD2JobOpeningsTable();
+
     const rows = await sql`
-      SELECT * FROM d1_job_positions
-      WHERE id::text = ${id}
+      SELECT
+        p.id::text AS id,
+        p.job_code,
+        p.nama_posisi,
+        p.departemen,
+        p.deskripsi_posisi,
+        COALESCE(NULLIF(BTRIM(to_jsonb(p)->>'location'), ''), 'HQ - Menara MTH') AS location,
+        p.status_posisi,
+        p.created_at
+      FROM public.d1_job_positions p
+      INNER JOIN public.d2_job_openings o ON p.id = o.job_id
+      WHERE p.id::text = ${id}
+        AND p.status_posisi ILIKE 'Active'
+        AND o.is_open = true
       LIMIT 1
     `;
 
-    if (rows.length > 0) {
+    if (Array.isArray(rows) && rows.length > 0) {
       const item: any = rows[0];
-      const job: JobPost = {
-        id: item.id,
-        title: item.nama_posisi,
+      return {
+        id: String(item.id),
+        title: String(item.nama_posisi),
         department: item.departemen || 'PT Andima Transportindo',
-        status: (item.status_posisi || 'active').toLowerCase() === 'active' ? 'active' : 'inactive',
-        created_at: item.created_at,
+        status: 'active',
+        created_at: item.created_at ? new Date(item.created_at).toISOString() : undefined,
         description:
           item.deskripsi_posisi ||
           'Bergabunglah bersama tim profesional PT Andima Transportindo.',
@@ -407,15 +578,12 @@ export async function getJobPostById(id: string): Promise<JobPost | null> {
         ].filter(Boolean),
         location: item.location || 'HQ - Menara MTH',
       };
-
-      return job;
     }
   } catch (err) {
-    console.warn('[Squad D2 Neon] Failed to fetch job position by ID from d1_job_positions:', err);
+    console.warn('[Squad D2 Neon] Failed to fetch open job position by ID:', err);
   }
 
-  const allPosts = await getActiveJobPosts();
-  return allPosts.find((j) => j.id === id) || null;
+  return null;
 }
 
 /**

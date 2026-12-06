@@ -82,6 +82,12 @@ export async function POST(request: NextRequest) {
     }
 
     const validJobId = await getActiveJobPostId(job_id);
+    if (!validJobId) {
+      return NextResponse.json(
+        { success: false, message: 'Lowongan yang dipilih sedang ditutup atau tidak ditemukan.' },
+        { status: 400 }
+      );
+    }
     const validRegistrationWay = normalizeRegistrationWay(registration_way);
 
     const result = await insertCandidate({

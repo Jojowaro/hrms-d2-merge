@@ -17,7 +17,7 @@ export async function GET(request: NextRequest) {
       const job = await getJobPostById(id);
       if (!job) {
         return NextResponse.json(
-          { success: false, message: `Posisi pekerjaan dengan ID ${id} tidak ditemukan.` },
+          { success: false, message: `Lowongan pekerjaan dengan ID ${id} tidak ditemukan atau sedang ditutup.` },
           { status: 404 }
         );
       }

@@ -3,18 +3,20 @@
 import React, { useState, useEffect, useTransition, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { Search, Briefcase } from 'lucide-react';
-import Header from '@/components/d2/Header';
 import { JobCard } from '@/components/portal/JobCard';
 import { SearchInput } from '@/components/ui/SearchInput';
 import { JobItem } from '../../types/job';
 import { getJobsAction } from './actions';
+import { useLanguage } from '@/lib/d2-i18n/LanguageContext';
 
 export default function JobListPage() {
   const router = useRouter();
+  const { language } = useLanguage();
+  const isId = language === 'id';
   const [searchQuery, setSearchQuery] = useState('');
   const [jobs, setJobs] = useState<JobItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [isPending, startTransition] = useTransition();
+  const [, startTransition] = useTransition();
 
   // Load jobs on initial mount
   useEffect(() => {
@@ -153,6 +155,21 @@ export default function JobListPage() {
                 </div>
               </div>
             ))}
+          </div>
+        ) : jobs.length === 0 ? (
+          /* Empty State when no jobs are set Open (is_open = true) */
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-8 sm:p-12 text-center max-w-lg mx-auto shadow-sm my-8 sm:my-12">
+            <div className="w-14 h-14 bg-slate-100 rounded-2xl flex items-center justify-center mx-auto mb-4 text-slate-400">
+              <Briefcase className="w-7 h-7" />
+            </div>
+            <h3 className="text-base font-bold text-slate-800 mb-1.5">
+              {isId ? 'Saat ini belum ada lowongan yang dibuka' : 'No job openings are currently open'}
+            </h3>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              {isId
+                ? 'Belum ada posisi pekerjaan yang dibuka untuk pendaftaran saat ini. Silakan periksa kembali secara berkala untuk pembaruan lowongan PT Andima Transportindo.'
+                : 'There are currently no positions open for application. Please check back later for updates from PT Andima Transportindo.'}
+            </p>
           </div>
         ) : filteredJobs.length === 0 ? (
           /* Empty Search Results State */
